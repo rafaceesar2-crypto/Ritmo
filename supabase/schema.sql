@@ -938,6 +938,83 @@ revoke all on table public.my_workouts from public, anon, authenticated;
 grant select, insert, update, delete on public.my_workouts to authenticated;
 
 
+
+-- =====================================================================
+-- Progressão por semana + bloco de 4 ou 8 semanas — mesmo conteúdo de
+-- supabase/migracao-progressao.sql; aqui vai junto para instalação
+-- nova. Treino antigo entra como bloco de 8; treino novo nasce em 4
+-- pelo app. Nenhuma tabela nova: as políticas existentes valem.
+-- =====================================================================
+
+-- 1. Treino: tamanho do bloco + progressão ------------------------------
+alter table public.workouts
+  add column if not exists block_weeks int not null default 8;
+alter table public.workouts
+  add column if not exists progression jsonb not null default '{}'::jsonb;
+
+-- Trava os valores possíveis (4 ou 8), sem quebrar se já existir.
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'workouts_block_weeks_check'
+      and conrelid = 'public.workouts'::regclass
+  ) then
+    alter table public.workouts
+      add constraint workouts_block_weeks_check check (block_weeks in (4, 8));
+  end if;
+end $$;
+
+-- 2. Envio ao aluno: tamanho do bloco ------------------------------------
+alter table public.assignments
+  add column if not exists block_weeks int not null default 8;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'assignments_block_weeks_check'
+      and conrelid = 'public.assignments'::regclass
+  ) then
+    alter table public.assignments
+      add constraint assignments_block_weeks_check check (block_weeks in (4, 8));
+  end if;
+end $$;
+
+-- Envio antigo com bloco curto (4 semanas = 28 dias) marca 4; o resto
+-- continua 8, como sempre foi. Rodar de novo não muda envio já marcado.
+update public.assignments
+   set block_weeks = 4
+ where block_weeks = 8
+   and block_end - block_start between 20 and 35;
+
+-- 3. Sessão: tamanho do bloco em que foi feita ----------------------------
+alter table public.sessions
+  add column if not exists block_weeks int;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'sessions_block_weeks_check'
+      and conrelid = 'public.sessions'::regclass
+  ) then
+    alter table public.sessions
+      add constraint sessions_block_weeks_check
+        check (block_weeks is null or block_weeks in (4, 8));
+  end if;
+end $$;
+
+-- 4. Permissões (GRANTs), no padrão da migracao-permissoes ---------------
+-- Nenhuma tabela nova: os GRANTs de workouts, assignments e sessions
+-- já cobrem as colunas novas. Reafirmados aqui só por garantia, sem
+-- abrir nada para anon/public.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.workouts to authenticated;
+grant select, insert, update on public.assignments to authenticated;
+grant select, insert on public.sessions to authenticated;
+
+
 -- =====================================================================
 -- 6. VIRAR ADMINISTRADOR (faça depois de rodar tudo acima):
 --    troque SEU-EMAIL-AQUI pelo e-mail da sua conta no Ritmo, tire os

@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AppState, EFFORTS, EffortLevel, Exercise, GROUPS, M10_EXTRA_EXERCISES,
+  AppState, BlockWeeks, EFFORTS, EffortLevel, Exercise, GROUPS, LOAD_GUIDES,
+  LoadGuide, M10_EXTRA_EXERCISES,
   M10_FOLDER, M10_WORKOUTS, MEASURE_FIELDS, Measurement,
-  PersonProfile, Session, SetLog, TEMPLATES, Workout, WorkoutExercise,
+  PersonProfile, Progression, Session, SetLog, TEMPLATES, WeekOverride,
+  Workout, WorkoutExercise,
   WorkoutFolder, WorkoutKind,
-  ageFrom, bmiOf, blockEndDate, currentWeek, daysToExpire, emptyPerson,
-  expectedEffort, fmtNum, initialState, parseHeightCm, parseNum, slug,
+  ageFrom, bmiOf, blockEndDate, cleanProgression, currentWeek, daysToExpire,
+  effectiveItem, emptyPerson,
+  expectedEffort, fmtNum, hasProgression, initialState, loadGuideText,
+  parseHeightCm, parseNum, slug, suggestedLoad, workoutBlockWeeks,
 } from './data'
 import { useAppState } from './store'
 import { pushFeedback, supabaseEnabled } from './supabase'
@@ -52,8 +56,18 @@ function expiryText(endIso?: string): string | null {
   return null
 }
 const blockLine = (w: Workout) => w.blockStart && w.blockEnd
-  ? `Bloco de 8 semanas: ${fmtDate(w.blockStart)} a ${fmtDate(w.blockEnd)}` : null
+  ? `Bloco de ${workoutBlockWeeks(w)} semanas: ${fmtDate(w.blockStart)} a ${fmtDate(w.blockEnd)}` : null
 const isCond = (w: Workout) => w.kind === 'condicionamento'
+/** Semana atual de um treino: pelo início do bloco do envio (coach) ou
+ *  pelo início do bloco pessoal, sempre dentro do tamanho do bloco. */
+const workoutWeek = (w: Workout, state: AppState) =>
+  currentWeek(w.blockStart ?? state.blockStart, workoutBlockWeeks(w))
+/** Esforço esperado do treino na semana dele. */
+const workoutExpected = (w: Workout, state: AppState) =>
+  expectedEffort(w.effort, workoutWeek(w, state), workoutBlockWeeks(w))
+/** Selo "Semana X de Y" do treino de força. */
+const weekBadge = (w: Workout, state: AppState) =>
+  `Semana ${workoutWeek(w, state)} de ${workoutBlockWeeks(w)}`
 /** Chave de um treino no planejamento pessoal: o id do banco quando
  *  existe (igual em todos os aparelhos), senão o id deste aparelho. */
 const planKey = (w: Workout) => w.remoteId ?? w.id
@@ -123,7 +137,7 @@ export default function App() {
   const canLibrary = demo || isCoach || !!profile?.isAdmin
   const [toast, setToast] = useState('')
   const stateRef = useRef(state); stateRef.current = state
-  const week = currentWeek(state.blockStart)
+  const week = currentWeek(state.blockStart, state.blockWeeks ?? 8)
 
   useEffect(() => {
     const dark = state.theme === 'escuro' || (state.theme === 'sistema' && matchMedia('(prefers-color-scheme: dark)').matches)
@@ -293,7 +307,8 @@ export default function App() {
           }
           if (!alive) return
           if (libraryFailed) setToast('Parte da biblioteca ficou só neste aparelho. ' +
-            'Confira a conexão e a migração supabase/migracao-biblioteca.sql.')
+            'Confira a conexão e as migrações supabase/migracao-biblioteca.sql ' +
+            'e supabase/migracao-progressao.sql.')
           setState((st) => ({ ...st, folders,
             workouts: mergeWorkouts(st.workouts.map(remap), workouts),
             exercises: ensureExercises(st.exercises, workouts) }))
@@ -319,7 +334,8 @@ export default function App() {
           }
           if (!alive) return
           if (ownFailed) setToast('Um treino seu ficou só neste aparelho. ' +
-            'Confira a conexão e tente de novo ao reabrir o app.')
+            'Confira a conexão e a migração supabase/migracao-progressao.sql, ' +
+            'e tente de novo ao reabrir o app.')
           setState((st) => ({ ...st,
             workouts: mergeWorkouts(st.workouts, workouts),
             exercises: ensureExercises(st.exercises, workouts) }))
@@ -450,7 +466,9 @@ export default function App() {
   async function duplicateWorkout(w: Workout) {
     const copy: Workout = { ...w, id: uid(), remoteId: undefined,
       name: w.name + ' (cópia)', createdAt: new Date().toISOString(),
-      items: w.items.map((i) => ({ ...i })), tags: [...(w.tags ?? [])] }
+      items: w.items.map((i) => ({ ...i })), tags: [...(w.tags ?? [])],
+      progression: w.progression
+        ? JSON.parse(JSON.stringify(w.progression)) as Progression : undefined }
     setState((st) => ({ ...st, workouts: [...st.workouts, copy] }))
     setToast(`"${copy.name}" criado na biblioteca.`)
     if (userId && profile && canLibrary) {
@@ -639,12 +657,13 @@ export default function App() {
         <div className="logo"><img className="logo-img" src="/icons/icon-192.png" alt="" /> Ritmo</div>
         <div className="muted small">
           {profile ? <>{profile.name} · <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}{profile.isAdmin ? ' · Admin' : ''}</b> · </> : null}
-          Semana {week} de 8
+          Semana {week} de {state.blockWeeks ?? 8}
         </div>
       </header>
       <main>
         {activeWorkout
-          ? <SessionScreen workout={activeWorkout} state={state} week={week}
+          ? <SessionScreen workout={activeWorkout} state={state}
+              week={workoutWeek(activeWorkout, state)}
               onCancel={() => setActiveWorkout(null)} onSave={saveSession}
               onNote={(text, exerciseName) => void addNote(text, activeWorkout, exerciseName)} />
           : sending && userId
@@ -1004,12 +1023,14 @@ function SendWorkout({ workout, coachId, students, refreshStudents, onDone, onCa
       <h1>Enviar “{workout.name}”</h1>
       <p className="muted">Escolha para quais alunos este treino vai. Ele aparece no
         perfil de cada um, marcado como treino do coach, e vale por um
-        <b> bloco de 8 semanas</b>. Você e o aluno são avisados quando estiver
-        para vencer.</p>
+        <b> bloco de {workoutBlockWeeks(workout)} semanas</b>
+        {hasProgression(workout) ? ', com a progressão semana a semana' : ''}.
+        Você e o aluno são avisados quando estiver para vencer.</p>
       <div className="card">
-        <label className="field">Início do bloco (8 semanas)
+        <label className="field">Início do bloco ({workoutBlockWeeks(workout)} semanas)
           <input type="date" value={blockStart} onChange={(e) => setBlockStart(e.target.value)} /></label>
-        <p className="muted small">Vai de {fmtDate(blockStart)} até {fmtDate(blockEndDate(blockStart))}.
+        <p className="muted small">Vai de {fmtDate(blockStart)} até
+          {' '}{fmtDate(blockEndDate(blockStart, workoutBlockWeeks(workout)))}.
           Reenviar o mesmo treino atualiza as datas do bloco.</p>
       </div>
       {students.length ? <>
@@ -1114,11 +1135,12 @@ function Students({ profile, coachId, students, setStudents, toast, create, go, 
           <div className="row between line" key={a.id}>
             <span><b>{a.studentName}</b> · {a.workoutName}<br />
               <span className="warn small">{expiryText(a.blockEnd)}</span></span>
-            <button className="primary" onClick={() => void renew(a)}>Renovar +8 sem.</button>
+            <button className="primary" onClick={() => void renew(a)}>
+              Renovar +{a.blockWeeks} sem.</button>
           </div>
         ))}
-        <p className="muted small">Renovar estende o bloco por mais 8 semanas.
-          Para trocar o treino, abra a ficha do aluno.</p>
+        <p className="muted small">Renovar estende o bloco pelo mesmo tamanho
+          (4 ou 8 semanas). Para trocar o treino, abra a ficha do aluno.</p>
       </div>}
 
       {notes.length > 0 && <>
@@ -1275,7 +1297,9 @@ function StudentDetail({ student, coachId, state, assignments, renew, edit, send
             ? `${over} treino(s) acima do esforço esperado — fique de olho em fadiga.`
             : 'Treinando dentro do esforço esperado.'}</p>
           <ul className="plain">{sessions.slice(0, 8).map((x) => (
-            <li key={x.id}><span>{fmtDate(x.date)} · {x.workoutName}</span>
+            <li key={x.id}><span>{fmtDate(x.date)} · {x.workoutName}
+              {x.week ? <span className="muted small"> · semana {x.week}
+                {x.blockWeeks ? ` de ${x.blockWeeks}` : ''}</span> : null}</span>
               <b>{x.effortDone != null
                 ? `esforço ${x.effortDone}/10${x.effortExpected ? ` (esperado ${x.effortExpected[0]}–${x.effortExpected[1]})` : ''}`
                 : ''}</b></li>))}</ul>
@@ -1294,10 +1318,12 @@ function StudentDetail({ student, coachId, state, assignments, renew, edit, send
           return (
             <div className="line" key={a.id}>
               <div className="row between"><b>{a.workoutName}</b>
-                <span className="muted small">{fmtDate(a.blockStart)} a {fmtDate(a.blockEnd)}</span></div>
+                <span className="muted small">bloco de {a.blockWeeks} semanas ·{' '}
+                  {fmtDate(a.blockStart)} a {fmtDate(a.blockEnd)}</span></div>
               {expiryText(a.blockEnd) && <p className="warn small">{expiryText(a.blockEnd)}</p>}
               <div className="row gap wrap">
-                <button className="ghost" onClick={() => void renew(a)}>Renovar +8 semanas</button>
+                <button className="ghost" onClick={() => void renew(a)}>
+                  Renovar +{a.blockWeeks} semanas</button>
                 {w && <button className="ghost" onClick={() => edit(w)}>Ajustar treino</button>}
                 {w && <button className="ghost" onClick={() => send(w)}>Reenviar / mudar datas</button>}
               </div>
@@ -1440,11 +1466,13 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
     .map((k) => state.workouts.find((w) => planKey(w) === k))
     .filter((w): w is Workout => !!w)
   const thisWeek = state.sessions.filter((s) => s.week === week).length
-  const exp = today ? expectedEffort(today.effort, week) : null
+  const exp = today ? workoutExpected(today, state) : null
   const expiringMine = state.workouts.filter((w) => w.origin === 'coach' && expiryText(w.blockEnd))
   const unreadCoach = coachComments.filter((c) => !c.readAt).length
   // Prévia dos Meus treinos: só um cartão aberto por vez.
   const [openPlan, setOpenPlan] = useState<string | null>(null)
+  // Semana espiada na prévia de cada treino (padrão: a semana atual).
+  const [peek, setPeek] = useState<Record<string, number>>({})
   return (
     <section>
       <h1>O que você vai treinar hoje?</h1>
@@ -1452,13 +1480,13 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
         <div className="card alert" key={w.id}>
           <b>⏰ {expiryText(w.blockEnd)}</b>
           <p className="muted">Seu treino “{w.name}”{w.coachName ? ` do coach ${w.coachName}` : ''} está
-            no fim do bloco de 8 semanas. Fale com seu coach para renovar ou receber o próximo.</p>
+            no fim do bloco de {workoutBlockWeeks(w)} semanas. Fale com seu coach para renovar ou receber o próximo.</p>
         </div>
       ))}
       {profile?.role === 'coach' && expiringCount > 0 && (
         <button className="card pick alert" onClick={() => go('alunos')}>
           <b>⏰ {expiringCount} bloco(s) de aluno vencendo ou vencido(s)</b>
-          <span className="muted">Toque para ver quem é e renovar por mais 8 semanas</span>
+          <span className="muted">Toque para ver quem é e renovar o bloco</span>
         </button>
       )}
       {profile?.role === 'aluno' && coachComments.length > 0 && (
@@ -1477,9 +1505,11 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
           Toque num treino para ver o que tem dentro antes de começar.</p>
         <div className="plan-list">
         {myWorkouts.map((w, i) => {
-          const wExp = expectedEffort(w.effort, week)
+          const wExp = workoutExpected(w, state)
           const key = planKey(w)
           const open = openPlan === key
+          const wWeek = workoutWeek(w, state)
+          const peekWeek = peek[key] ?? wWeek
           const blocks = [w.warmup, w.conditioning, w.accessories]
             .filter((t) => t?.trim()).length
           const summary = isCond(w)
@@ -1497,7 +1527,8 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
                       Coach{w.coachName ? ` · ${w.coachName}` : ''}</span>}
                   </span>
                   <span className="plan-meta">{summary} · esforço {wExp[0]}–{wExp[1]}/10
-                    {' '}({EFFORTS[w.effort].label.toLowerCase()})</span>
+                    {' '}({EFFORTS[w.effort].label.toLowerCase()})
+                    {!isCond(w) && <> · <b>{weekBadge(w, state)}</b></>}</span>
                   {expiryText(w.blockEnd) &&
                     <span className="plan-meta warn">⏰ {expiryText(w.blockEnd)}</span>}
                 </span>
@@ -1505,23 +1536,40 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
               </button>
               {open && <div className="plan-preview">
                 {blockLine(w) && <p className="muted small plan-blockline">{blockLine(w)}</p>}
+                {!isCond(w) && <div className="peek-weeks">
+                  <span className="muted small">Você está na <b>semana {wWeek} de{' '}
+                    {workoutBlockWeeks(w)}</b>. Espiar outra semana:</span>
+                  <span className="chips peek-chips">
+                    {Array.from({ length: workoutBlockWeeks(w) }, (_, n) => n + 1)
+                      .map((n) => (
+                        <button key={n}
+                          className={peekWeek === n ? 'chip on' : 'chip'}
+                          onClick={() => setPeek({ ...peek, [key]: n })}>
+                          S{n}{n === wWeek ? ' · atual' : ''}</button>))}
+                  </span>
+                </div>}
                 <Blocks w={w} only={['warmup']} />
                 {!isCond(w) && (w.items.length > 0
                   ? <ul className="plain plan-exercises">
-                      {w.items.map((it, j) => (
+                      {w.items.map((it, j) => {
+                        const eff = effectiveItem(it, w.progression, peekWeek)
+                        const guide = loadGuideText(eff)
+                        return (
                         <li key={j}>
                           <span>{state.exercises.find((e) => e.id === it.exerciseId)?.name ?? it.exerciseId}</span>
-                          <b>{it.sets}×{it.target.replace(' reps', '')}
-                            <span className="muted"> · descanso {it.restSec}s</span></b>
+                          <b>{eff.sets}×{eff.target.replace(' reps', '')}
+                            <span className="muted"> · descanso {eff.restSec}s
+                              {guide ? ` · ${guide}` : ''}</span></b>
                         </li>
-                      ))}
+                        )
+                      })}
                     </ul>
                   : <p className="muted small">Sem exercícios de força neste treino.</p>)}
                 <Blocks w={w} only={['conditioning', 'accessories']} />
                 {isCond(w) && blocks === 0 &&
                   <p className="muted small">Treino de condicionamento sem blocos escritos.</p>}
                 <button className="primary plan-start" onClick={() => start(w)}>
-                  Começar {w.name}</button>
+                  Começar {w.name}{!isCond(w) ? ` · semana ${wWeek}` : ''}</button>
                 <div className="plan-tools">
                   <button disabled={i === 0} title="Subir na ordem"
                     onClick={() => movePlan(w, -1)}>↑ Subir</button>
@@ -1550,15 +1598,21 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
             ? `TREINO DO COACH${today.coachName ? ` · ${today.coachName.toUpperCase()}` : ''}`
             : 'TREINO DE HOJE'}</div>
           <h2>{today.name}</h2>
-          <p className="muted">{isCond(today) ? 'Só condicionamento' : `${today.items.length} exercícios`} · esforço esperado {exp![0]}–{exp![1]} de 10 ({EFFORTS[today.effort].label.toLowerCase()})</p>
+          <p className="muted">{isCond(today) ? 'Só condicionamento' : `${today.items.length} exercícios`} · esforço esperado {exp![0]}–{exp![1]} de 10 ({EFFORTS[today.effort].label.toLowerCase()})
+            {!isCond(today) && <> · <b>{weekBadge(today, state)}</b></>}</p>
           <Blocks w={today} only={['warmup']} />
           {blockLine(today) && <p className="muted small">{blockLine(today)}
             {expiryText(today.blockEnd) && <span className="warn"> · {expiryText(today.blockEnd)}</span>}</p>}
           {!isCond(today) && <ul className="plain">
-            {today.items.map((it, i) => (
+            {today.items.map((it, i) => {
+              const eff = effectiveItem(it, today.progression, workoutWeek(today, state))
+              const guide = loadGuideText(eff)
+              return (
               <li key={i}><span>{state.exercises.find((e) => e.id === it.exerciseId)?.name}</span>
-                <b>{it.sets}×{it.target.replace(' reps', '')}</b></li>
-            ))}
+                <b>{eff.sets}×{eff.target.replace(' reps', '')}
+                  {guide && <span className="muted"> · {guide}</span>}</b></li>
+              )
+            })}
           </ul>}
           <Blocks w={today} only={['conditioning', 'accessories']} />
           <button className="primary big" onClick={() => start(today)}>Começar treino de hoje</button>
@@ -1573,7 +1627,7 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
                 abaixo e o treino que ele enviar aparece aqui. Ou crie um treino seu agora.</p>
             : profile?.role === 'coach'
             ? <p className="muted">Crie seu primeiro treino e envie para os seus alunos. Eles recebem
-                no perfil deles, com bloco de 8 semanas.</p>
+                no perfil deles, com bloco de 4 ou 8 semanas.</p>
             : <p className="muted">Crie seu primeiro treino para começar. Tem modelos prontos para
                 ajudar, e dá para montar do zero também.</p>}
           <button className="primary big" onClick={create}>
@@ -1596,10 +1650,12 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
           <span className="muted">Seu código de convite, seus alunos e quem já treinou</span></button>}
       <Hub state={state} week={week} go={go} />
       <details className="card">
-        <summary>O bloco inteiro (8 semanas)</summary>
-        <p className="muted">Você está na semana {week}. O esforço esperado sobe aos poucos nas semanas 1 a 7
-          e alivia na semana 8, para o corpo recuperar. Depois é só começar um bloco novo em Ajustes.</p>
-        <div className="weeks">{[1,2,3,4,5,6,7,8].map((w) => (
+        <summary>O bloco inteiro ({state.blockWeeks ?? 8} semanas)</summary>
+        <p className="muted">Você está na semana {week} de {state.blockWeeks ?? 8}. O esforço
+          esperado sobe aos poucos e alivia na última semana, para o corpo
+          recuperar. Depois é só começar um bloco novo em Ajustes.</p>
+        <div className="weeks">{Array.from({ length: state.blockWeeks ?? 8 }, (_, i) => i + 1)
+          .map((w) => (
           <span key={w} className={w === week ? 'wk on' : 'wk'}>S{w}</span>))}</div>
       </details>
     </section>
@@ -1805,6 +1861,9 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
               {(state.myPlan ?? []).includes(planKey(w)) &&
                 <span className="badge coach">⭐ Nos meus treinos</span>}
               {isCond(w) && <span className="badge">Só condicionamento</span>}
+              {!isCond(w) && <span className="badge">
+                Bloco de {workoutBlockWeeks(w)} semanas
+                {hasProgression(w) ? ' · progressão' : ''}</span>}
               <span className="badge">{EFFORTS[w.effort].label}</span>
             </span></div>
           {canLibrary && w.origin !== 'coach' && <p className="muted small">
@@ -1942,16 +2001,25 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
   const [warmWarn, setWarmWarn] = useState(false)
   const [folderId, setFolderId] = useState<string>(initial?.folderId ?? '')
   const [tagsText, setTagsText] = useState((initial?.tags ?? []).join(', '))
+  // Bloco e progressão: treino novo nasce em 4 semanas; editar um antigo
+  // mantém o tamanho dele (sem o campo = 8).
+  const [blockWeeks, setBlockWeeks] = useState<BlockWeeks>(
+    initial ? workoutBlockWeeks(initial) : 4)
+  const [progression, setProgression] = useState<Progression>(() =>
+    initial?.progression
+      ? JSON.parse(JSON.stringify(initial.progression)) as Progression : {})
+  const [selWeek, setSelWeek] = useState(1)
   const [q, setQ] = useState(''); const [newEx, setNewEx] = useState<Exercise[]>([])
   const allEx = [...state.exercises, ...newEx]
   const exName = (id: string) => allEx.find((e) => e.id === id)?.name ?? id
   const cond = kind === 'condicionamento'
-  // Passos: Tipo, Nome, (Exercícios, Séries | Blocos), Esforço, Complementos?, Revisar
+  // Passos: Tipo, Nome, (Exercícios, Séries, Semanas | Blocos), Esforço,
+  // Complementos?, Revisar
   const steps = cond
     ? ['Tipo', 'Nome', 'Blocos', 'Esforço', 'Revisar']
-    : ['Tipo', 'Nome', 'Exercícios', 'Séries', 'Esforço', 'Complementos', 'Revisar']
+    : ['Tipo', 'Nome', 'Exercícios', 'Séries', 'Semanas', 'Esforço', 'Complementos', 'Revisar']
   const lastStep = steps.length - 1
-  const blocksStep = cond ? 2 : 5
+  const blocksStep = cond ? 2 : 6
 
   const pick = (items0: WorkoutExercise[], name0: string, effort0: EffortLevel, src?: Workout) => {
     setItems(items0.map((i) => ({ ...i }))); setName(name0); setEffort(effort0)
@@ -1959,7 +2027,11 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
       setKind(src.kind ?? 'forca'); setWarmup(src.warmup ?? '')
       setConditioning(src.conditioning ?? ''); setAccessories(src.accessories ?? '')
       setFolderId(src.folderId ?? ''); setTagsText((src.tags ?? []).join(', '))
-    }
+      setBlockWeeks(workoutBlockWeeks(src))
+      setProgression(src.progression
+        ? JSON.parse(JSON.stringify(src.progression)) as Progression : {})
+    } else { setBlockWeeks(4); setProgression({}) }
+    setSelWeek(1)
     setStep(1)
   }
   const toggle = (ex: Exercise) => setItems((its) => its.some((i) => i.exerciseId === ex.id)
@@ -1971,6 +2043,8 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
     warmup: warmup.trim() || undefined,
     conditioning: conditioning.trim() || undefined,
     accessories: accessories.trim() || undefined,
+    blockWeeks: cond ? undefined : blockWeeks,
+    progression: cond ? undefined : cleanProgression(progression, items, blockWeeks),
     folderId: canLibrary ? (folderId || null) : (initial?.folderId ?? null),
     tags: canLibrary
       ? [...new Set(tagsText.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean))]
@@ -1982,6 +2056,86 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
     if (!warmup.trim() && !warmWarn) { setWarmWarn(true); return }
     setStep(blocksStep + 1)
   }
+
+  /* ----- Progressão por semana (passo Semanas) ----- */
+  const setOverride = (exerciseId: string, week: number,
+    patch: Partial<WeekOverride> | null) => {
+    setProgression((prog) => {
+      const weeks = { ...(prog[exerciseId] ?? {}) }
+      if (patch === null) delete weeks[String(week)]
+      else {
+        const next: WeekOverride = { ...(weeks[String(week)] ?? {}), ...patch }
+        for (const k of Object.keys(next) as (keyof WeekOverride)[])
+          if (next[k] === undefined) delete next[k]
+        if (Object.keys(next).length) weeks[String(week)] = next
+        else delete weeks[String(week)]
+      }
+      const out = { ...prog }
+      if (Object.keys(weeks).length) out[exerciseId] = weeks
+      else delete out[exerciseId]
+      return out
+    })
+  }
+  const bumpTarget = (target: string, delta: number): string | null => {
+    const m = target.trim().match(/^(\d+)(.*)$/)
+    if (!m) return null
+    return `${Math.max(1, Number(m[1]) + delta)}${m[2]}`
+  }
+  /** Modelo pronto: sobe +1, +2 e volta mais pesado (6→7→8→6), repetindo
+   *  no bloco de 8. Aplica em todos os exercícios de uma vez. */
+  const applyModel = () => {
+    setProgression((prog) => {
+      const out: Progression = { ...prog }
+      for (const it of items) {
+        const weeks: Record<string, WeekOverride> = {}
+        for (let w = 2; w <= blockWeeks; w++) {
+          const phase = (w - 1) % 4
+          const delta = [0, 1, 2, 0][phase]
+          const target = bumpTarget(it.target, delta)
+          const o: WeekOverride = { ...(prog[it.exerciseId]?.[String(w)] ?? {}) }
+          if (target) o.target = target
+          if (phase === 3) o.load = 'pesado'
+          else if (phase === 0) o.load = 'mesma'
+          else { delete o.load; delete o.loadPct }
+          if ((o.load as LoadGuide | undefined) !== 'percentual') delete o.loadPct
+          weeks[String(w)] = o
+        }
+        out[it.exerciseId] = weeks
+      }
+      return out
+    })
+  }
+  /** Descarga na última semana: menos séries e carga mais leve. */
+  const applyDeload = () => {
+    setProgression((prog) => {
+      const out: Progression = { ...prog }
+      for (const it of items) {
+        const weeks = { ...(prog[it.exerciseId] ?? {}) }
+        weeks[String(blockWeeks)] = {
+          ...(weeks[String(blockWeeks)] ?? {}),
+          sets: Math.max(1, Math.ceil(it.sets * 0.6)),
+          target: it.target, load: 'leve',
+        }
+        delete weeks[String(blockWeeks)].loadPct
+        out[it.exerciseId] = weeks
+      }
+      return out
+    })
+  }
+  const copyPrevWeek = (it: WorkoutExercise) => {
+    const prev = effectiveItem(it, progression, selWeek - 1)
+    setOverride(it.exerciseId, selWeek, {
+      sets: prev.sets, target: prev.target,
+      load: prev.load, loadPct: prev.loadPct,
+    })
+  }
+  const weekSummary = (it: WorkoutExercise) =>
+    Array.from({ length: blockWeeks }, (_, i) => i + 1).map((w) => {
+      const eff = effectiveItem(it, progression, w)
+      const mark = eff.load === 'pesado' ? '↑' : eff.load === 'leve' ? '↓'
+        : eff.load === 'percentual' ? ` ${eff.loadPct && eff.loadPct > 0 ? '+' : ''}${eff.loadPct ?? 0}%` : ''
+      return `S${w} ${eff.sets}×${eff.target.replace(' reps', '')}${mark}`
+    }).join(' · ')
 
   const blocksForm = <>
     <p className="muted">Texto livre de orientação, sem registro de carga nem evolução.
@@ -2096,22 +2250,114 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
         <Nav back={() => setStep(2)} next={() => setStep(4)} nextLabel="Continuar" />
       </>}
 
-      {step === (cond ? 3 : 4) && <>
+      {step === 4 && !cond && <>
+        <h2>Progressão semana a semana</h2>
+        <p className="muted">Escolha o tamanho do bloco e ajuste só o que muda
+          em cada semana. Semana sem ajuste herda a anterior, então não
+          precisa preencher tudo. Para o aluno, aparece só a semana dele.</p>
+        <div className="row gap">
+          {([4, 8] as BlockWeeks[]).map((n) => (
+            <button key={n}
+              className={blockWeeks === n ? 'card pick sel grow' : 'card pick grow'}
+              onClick={() => { setBlockWeeks(n); setSelWeek(Math.min(selWeek, n)) }}>
+              <b>{n} semanas</b>
+              <span className="muted">{n === 4 ? 'Padrão, igual à planilha' : 'Bloco mais longo'}</span>
+            </button>))}
+        </div>
+        <div className="card">
+          <h2>Modelos prontos, num toque</h2>
+          <div className="row gap wrap">
+            <button className="ghost grow" onClick={applyModel}>
+              📈 Sobe e volta mais pesado (6→7→8→6)</button>
+            <button className="ghost grow" onClick={applyDeload}>
+              🌙 Descarga na última semana</button>
+            <button className="ghost grow" onClick={() => setProgression({})}>
+              Limpar progressão</button>
+          </div>
+          <p className="muted small">O modelo sobe as repetições +1 e +2 e volta
+            à base com carga mais pesada, repetindo no bloco de 8. Depois é
+            só ajustar exercício por exercício abaixo.</p>
+        </div>
+        <div className="chips">
+          {Array.from({ length: blockWeeks }, (_, i) => i + 1).map((w) => (
+            <button key={w} className={selWeek === w ? 'chip on' : 'chip'}
+              onClick={() => setSelWeek(w)}>
+              Semana {w}{items.some((it) => progression[it.exerciseId]?.[String(w)]) ? ' •' : ''}
+            </button>))}
+        </div>
+        {selWeek === 1 && <p className="muted small">A semana 1 é a base que você
+          acabou de montar. Mudar séries ou meta aqui muda a base do treino.</p>}
+        {items.map((it, idx) => {
+          const eff = effectiveItem(it, progression, selWeek)
+          const hasOverride = !!progression[it.exerciseId]?.[String(selWeek)]
+          return (
+          <div className="card" key={it.exerciseId}>
+            <div className="row between"><b>{exName(it.exerciseId)}</b>
+              {hasOverride && selWeek > 1 && <span className="badge">ajustado</span>}</div>
+            <p className="muted small week-summary">{weekSummary(it)}</p>
+            <div className="row gap wrap">
+              <Stepper label="Séries" value={selWeek === 1 ? it.sets : eff.sets}
+                min={1} max={10}
+                set={(v) => selWeek === 1
+                  ? setItems(items.map((x, i) => i === idx ? { ...x, sets: v } : x))
+                  : setOverride(it.exerciseId, selWeek, { sets: v })} />
+              <label className="field">Meta
+                <input value={selWeek === 1 ? it.target : eff.target}
+                  onChange={(e) => selWeek === 1
+                    ? setItems(items.map((x, i) => i === idx ? { ...x, target: e.target.value } : x))
+                    : setOverride(it.exerciseId, selWeek, { target: e.target.value })} /></label>
+            </div>
+            <p className="muted small" style={{ margin: '10px 0 6px' }}>Carga nesta semana</p>
+            <div className="chips" style={{ marginBottom: 6 }}>
+              <button className={!eff.load ? 'chip on' : 'chip'}
+                onClick={() => setOverride(it.exerciseId, selWeek,
+                  { load: undefined, loadPct: undefined })}>Sem orientação</button>
+              {(Object.keys(LOAD_GUIDES) as LoadGuide[]).map((g) => (
+                <button key={g} className={eff.load === g ? 'chip on' : 'chip'}
+                  onClick={() => setOverride(it.exerciseId, selWeek,
+                    g === 'percentual'
+                      ? { load: g, loadPct: eff.loadPct ?? 5 }
+                      : { load: g, loadPct: undefined })}>
+                  {g === 'leve' ? 'Mais leve' : g === 'mesma' ? 'Mesma carga'
+                    : g === 'pesado' ? 'Mais pesado' : 'Percentual'}</button>))}
+            </div>
+            {eff.load === 'percentual' && <div className="row gap wrap">
+              <Stepper label="Percentual (%)" value={eff.loadPct ?? 5}
+                min={-50} max={50} stepBy={1}
+                set={(v) => setOverride(it.exerciseId, selWeek, { loadPct: v })} />
+              <p className="muted small grow">A carga sugerida é calculada da
+                última que o aluno registrou neste exercício.</p>
+            </div>}
+            {selWeek > 1 && <div className="row gap wrap">
+              <button className="ghost" onClick={() => copyPrevWeek(it)}>
+                Copiar semana anterior</button>
+              {hasOverride && <button className="ghost"
+                onClick={() => setOverride(it.exerciseId, selWeek, null)}>
+                Limpar ajuste desta semana</button>}
+            </div>}
+          </div>
+          )
+        })}
+        <Nav back={() => setStep(3)} next={() => setStep(5)} nextLabel="Continuar" />
+      </>}
+
+      {step === (cond ? 3 : 5) && <>
         <h2>Quão puxado esse treino deve ser?</h2>
-        <p className="muted">É o esforço esperado. O Ritmo ajusta a faixa ao longo das 8 semanas do bloco
-          e compara com o esforço que a pessoa registrar.</p>
+        <p className="muted">É o esforço esperado. O Ritmo ajusta a faixa ao longo
+          {cond ? ' do bloco' : ` das ${blockWeeks} semanas do bloco`}
+          {' '}e compara com o esforço que a pessoa registrar.</p>
         {(Object.keys(EFFORTS) as EffortLevel[]).map((k) => (
           <button key={k} className={effort === k ? 'card pick sel' : 'card pick'} onClick={() => setEffort(k)}>
             <b>{EFFORTS[k].label}</b><span className="muted">{EFFORTS[k].desc}</span></button>
         ))}
-        <Nav back={() => setStep(cond ? 2 : 3)} next={() => setStep(cond ? 4 : 5)}
+        <Nav back={() => setStep(cond ? 2 : 4)} next={() => setStep(cond ? 4 : 6)}
           nextLabel={cond ? 'Revisar' : 'Complementos'} />
       </>}
 
-      {step === 5 && !cond && <>
+      {step === 6 && !cond && <>
         <h2>Complementos do treino</h2>
         {blocksForm}
-        <Nav back={() => setStep(4)} next={leaveBlocks} nextLabel="Revisar" />
+        <Nav back={() => setStep(5)} next={leaveBlocks} nextLabel="Revisar" />
       </>}
 
       {step === lastStep && <>
@@ -2122,9 +2368,14 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
               {cond && <span className="badge">Só condicionamento</span>}
               <span className="badge">{EFFORTS[effort].label}</span>
             </span></div>
+          {!cond && <p className="muted small">Bloco de {blockWeeks} semanas
+            {cleanProgression(progression, items, blockWeeks)
+              ? ' · com progressão semana a semana' : ' · mesma prescrição toda semana'}</p>}
           <Blocks w={draft()} only={['warmup']} />
           {!cond && <ul className="plain">{items.map((it) => (
-            <li key={it.exerciseId}><span>{exName(it.exerciseId)}</span>
+            <li key={it.exerciseId}><span>{exName(it.exerciseId)}
+              {cleanProgression(progression, items, blockWeeks) &&
+                <span className="muted small"><br />{weekSummary(it)}</span>}</span>
               <b>{it.sets}×{it.target.replace(' reps', '')} · {it.restSec}s</b></li>))}</ul>}
           <Blocks w={draft()} only={['conditioning', 'accessories']} />
         </div>
@@ -2166,12 +2417,19 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
   workout: Workout; state: AppState; week: number; onCancel: () => void; onSave: (s: Session) => void
   onNote: (text: string, exerciseName?: string) => void
 }) {
-  const exp = expectedEffort(workout.effort, week)
-  const [sets, setSets] = useState<SetLog[]>(() => workout.items.flatMap((it) => {
+  const weeks = workoutBlockWeeks(workout)
+  const exp = expectedEffort(workout.effort, week, weeks)
+  // Prescrição desta semana do bloco, já com a progressão aplicada.
+  const effItems = workout.items.map((it) =>
+    effectiveItem(it, workout.progression, week))
+  const [sets, setSets] = useState<SetLog[]>(() => effItems.flatMap((it) => {
     const last = state.sessions.find((s) => s.sets.some((x) => x.exerciseId === it.exerciseId && x.done))
     return Array.from({ length: it.sets }, (_, i) => {
       const prev = last?.sets.filter((x) => x.exerciseId === it.exerciseId)[i]
-      return { exerciseId: it.exerciseId, setIndex: i, result: prev?.result ?? '', load: prev?.load ?? '', done: false }
+      const suggested = prev?.load ? suggestedLoad(prev.load, it) : null
+      return { exerciseId: it.exerciseId, setIndex: i, result: prev?.result ?? '',
+        load: suggested != null ? String(suggested).replace('.', ',') : prev?.load ?? '',
+        done: false }
     })
   }))
   const [effortDone, setEffortDone] = useState(Math.round((exp[0] + exp[1]) / 2))
@@ -2200,7 +2458,7 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
     const s = sets[idx]; const nowDone = !s.done
     patch(idx, { done: nowDone })
     if (!nowDone) return
-    const item = workout.items.find((i) => i.exerciseId === s.exerciseId)!
+    const item = effItems.find((i) => i.exerciseId === s.exerciseId)!
     const remaining = sets.filter((x, i) => i !== idx && !x.done)
     if (remaining.length && item.restSec > 0) {
       const nx = remaining[0]
@@ -2214,16 +2472,34 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
     <section className="session">
       <div className="row between"><h1>{workout.name}</h1>
         <button className="ghost" onClick={() => confirm('Sair sem salvar este treino?') && onCancel()}>Sair</button></div>
+      {!isCond(workout) && <p><span className="badge coach">
+        Semana {week} de {weeks}</span></p>}
       <p className="muted">Esforço esperado hoje: <b>{exp[0]}–{exp[1]} de 10</b> ({EFFORTS[workout.effort].label.toLowerCase()}).
         {isCond(workout)
           ? ' Siga os blocos abaixo e conclua com o esforço que você fez.'
           : ' As cargas já vêm preenchidas com a última vez. Ao terminar cada série, toque no botão verde “Concluir série”: o descanso começa sozinho.'}</p>
       <Blocks w={workout} only={['warmup']} />
 
-      {workout.items.map((it) => (
+      {effItems.map((it) => (
         <div className="card" key={it.exerciseId}>
           <div className="row between"><b>{exName(it.exerciseId)}</b>
-            <span className="muted small">meta {it.sets}×{it.target} · descanso {it.restSec}s</span></div>
+            <span className="muted small">meta {it.sets}×{it.target} · descanso {it.restSec}s
+              {loadGuideText(it) ? ` · ${loadGuideText(it)}` : ''}</span></div>
+          {it.load === 'percentual' && (() => {
+            const last = state.sessions.find((x) =>
+              x.sets.some((y) => y.exerciseId === it.exerciseId && y.done && y.load))
+            const lastLoad = last?.sets.find((y) =>
+              y.exerciseId === it.exerciseId && y.done && y.load)?.load
+            const suggested = lastLoad ? suggestedLoad(lastLoad, it) : null
+            return suggested != null
+              ? <p className="muted small">Carga sugerida: <b>{fmtNum(suggested)} kg</b>
+                  {' '}({loadGuideText(it)} sobre os {lastLoad} kg da última vez,
+                  já preenchida abaixo).</p>
+              : <p className="muted small">Orientação: {loadGuideText(it)}.
+                  Sem carga registrada antes, escolha uma que caiba no esforço.</p>
+          })()}
+          {(it.load === 'pesado' || it.load === 'leve') &&
+            <p className="muted small">Orientação desta semana: {loadGuideText(it)}.</p>}
           <NoteComposer label="✍️ Observação neste exercício"
             placeholder={`Algo sobre ${exName(it.exerciseId)}? Dor, dúvida, troca…`}
             onSend={(text) => onNote(text, exName(it.exerciseId))} />
@@ -2245,8 +2521,8 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
             </div>
           ))}
           {sets.filter((x) => x.exerciseId === it.exerciseId).every((x) => x.done) && (() => {
-            const pos = workout.items.findIndex((x) => x.exerciseId === it.exerciseId)
-            const next = workout.items[pos + 1]
+            const pos = effItems.findIndex((x) => x.exerciseId === it.exerciseId)
+            const next = effItems[pos + 1]
             return <p className="next-step">{next
               ? `✅ Exercício concluído. Próximo: ${exName(next.exerciseId)} ↓`
               : '✅ Último exercício concluído. Agora é só marcar o esforço abaixo e finalizar o treino.'}</p>
@@ -2279,6 +2555,7 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
       <button className="primary big" disabled={!isCond(workout) && !doneCount} onClick={() => onSave({
         id: uid(), workoutId: workout.id, workoutName: workout.name,
         date: new Date().toISOString().slice(0, 10), week,
+        blockWeeks: isCond(workout) ? undefined : weeks,
         effortDone, effortExpected: exp, sets: isCond(workout) ? [] : sets,
         note: note.trim() || undefined,
       })}>{isCond(workout) ? 'Concluir treino' : `Salvar treino (${doneCount}/${sets.length} séries)`}</button>
@@ -2306,10 +2583,13 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
 /* ---------------- Evolução ---------------- */
 function Evolution({ state, week }: { state: AppState; week: number }) {
   const [exId, setExId] = useState('')
-  const weeks = [1, 2, 3, 4, 5, 6, 7, 8].map((w) => {
+  // Gráfico no tamanho do bloco pessoal (ou do maior bloco registrado).
+  const blockWeeks = Math.max(state.blockWeeks ?? 8,
+    ...state.sessions.map((x) => x.blockWeeks ?? 0)) as BlockWeeks
+  const weeks = Array.from({ length: blockWeeks }, (_, i) => i + 1).map((w) => {
     const ss = state.sessions.filter((s) => s.week === w)
     return { w, done: ss.length ? ss.reduce((a, s) => a + s.effortDone, 0) / ss.length : null,
-      exp: ss.length ? ss[0].effortExpected : expectedEffort('puxado', w) }
+      exp: ss.length ? ss[0].effortExpected : expectedEffort('puxado', w, blockWeeks) }
   })
   const over = state.sessions.filter((s) => s.effortDone > s.effortExpected[1]).length
   const reading = !state.sessions.length
@@ -2329,7 +2609,7 @@ function Evolution({ state, week }: { state: AppState; week: number }) {
       <h1>Evolução</h1>
       <div className="card">
         <h2>Esforço do bloco — feito × esperado</h2>
-        <svg viewBox="0 0 320 150" className="chart" role="img" aria-label="Gráfico de esforço por semana">
+        <svg viewBox={`0 0 ${blockWeeks === 4 ? 176 : 320} 150`} className="chart" role="img" aria-label="Gráfico de esforço por semana">
           {weeks.map(({ w, done, exp }, i) => {
             const x = 18 + i * 38, y = (v: number) => 132 - v * 12
             return <g key={w}>
@@ -2339,7 +2619,8 @@ function Evolution({ state, week }: { state: AppState; week: number }) {
             </g>
           })}
         </svg>
-        <p className="muted small">A faixa verde é o esforço esperado; o ponto é o que você fez. Semana atual: {week}.</p>
+        <p className="muted small">A faixa verde é o esforço esperado; o ponto é o que você fez.
+          Semana atual: {week} de {state.blockWeeks ?? 8}.</p>
         <p>{reading}</p>
       </div>
 
@@ -2363,7 +2644,8 @@ function Evolution({ state, week }: { state: AppState; week: number }) {
       <div className="card">
         <h2>Histórico</h2>
         {state.sessions.length ? <ul className="plain">{state.sessions.slice(0, 12).map((s) => (
-          <li key={s.id}><span>{fmtDate(s.date)} · {s.workoutName}</span>
+          <li key={s.id}><span>{fmtDate(s.date)} · {s.workoutName}
+            {s.blockWeeks && <span className="muted small"> · semana {s.week} de {s.blockWeeks}</span>}</span>
             <b>esforço {s.effortDone}/10</b></li>))}</ul>
           : <p className="muted">Nenhum treino registrado ainda.</p>}
       </div>
@@ -2452,9 +2734,17 @@ function Settings({ state, setState, toast, profile, userId, myCoach, demo, sign
         <h2>Seu bloco de treino</h2>
         <label className="field">Nome do bloco
           <input value={state.blockName} onChange={(e) => setState((st) => ({ ...st, blockName: e.target.value }))} /></label>
-        <label className="field">Início do bloco (8 semanas)
+        <label className="field">Início do bloco
           <input type="date" value={state.blockStart}
             onChange={(e) => setState((st) => ({ ...st, blockStart: e.target.value }))} /></label>
+        <p className="muted small" style={{ margin: '10px 0 6px' }}>Tamanho do seu bloco</p>
+        <div className="chips">
+          {([4, 8] as BlockWeeks[]).map((n) => (
+            <button key={n}
+              className={(state.blockWeeks ?? 8) === n ? 'chip on' : 'chip'}
+              onClick={() => setState((st) => ({ ...st, blockWeeks: n }))}>
+              {n} semanas</button>))}
+        </div>
         <p className="muted small">Dados: {profile
           ? 'conta ativa; seus treinos registrados são salvos na sua conta' +
             (profile.role === 'aluno' ? ' e seu coach consegue acompanhar.' : '.')

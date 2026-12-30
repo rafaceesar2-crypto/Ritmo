@@ -41,11 +41,25 @@ Com o banco conectado (Supabase, passo a passo abaixo), o Ritmo ganha contas:
   treinos no fluxo guiado de sempre e, ao salvar, escolhe para quais alunos
   enviar (um, vários ou todos). Também dá para enviar depois, em
   **Treinos → Enviar p/ alunos**, e editar treinos já criados.
-  - **Bloco de 8 semanas**: todo treino enviado vale por um bloco padrão de
-    8 semanas (o coach pode ajustar a data de início ao enviar). Faltando
-    7 dias ou menos para vencer — ou já vencido — o coach vê o aviso na aba
+  - **Bloco de 4 ou 8 semanas**: o treino novo nasce em bloco de 4
+    semanas (padrão da planilha) e o coach pode trocar para 8 no passo
+    **Semanas** da criação; o envio vale pelo tamanho do bloco do treino
+    (o coach pode ajustar a data de início ao enviar). Faltando 7 dias
+    ou menos para vencer — ou já vencido — o coach vê o aviso na aba
     **Alunos** e na tela inicial, e o aluno vê o aviso no app dele pedindo
-    para falar com o coach. O coach renova com um toque (**Renovar +8 sem.**).
+    para falar com o coach. O coach renova com um toque, pelo mesmo
+    tamanho (**Renovar +4 sem.** ou **+8 sem.**).
+  - **Progressão por semana**: no passo **Semanas**, o coach ajusta só o
+    que muda em cada semana de cada exercício — séries, repetições/meta
+    e orientação de carga (mais leve, mesma carga, mais pesado ou
+    percentual, com a carga sugerida calculada da última registrada).
+    Semana sem ajuste herda a anterior. Modelos prontos num toque:
+    sobe e volta mais pesado (6→7→8→6, repetindo no bloco de 8) e
+    descarga na última semana, além de copiar a semana anterior. Para
+    o aluno nada complica: ele vê o selo **"Semana X de Y"**, a
+    prescrição da semana dele já ajustada no registro e na prévia dos
+    Meus treinos (com espiar as outras semanas), e a sessão guarda a
+    semana do bloco em que foi feita.
   - **Ficha do aluno**: tocar num aluno na aba **Alunos** abre a ficha dele:
     evolução (treinos registrados, esforço feito × esperado, PRs), treinos
     enviados com datas do bloco, renovar, ajustar o treino e desvincular.
@@ -54,7 +68,7 @@ Com o banco conectado (Supabase, passo a passo abaixo), o Ritmo ganha contas:
 - **Aluno** — cria a conta como **Aluno**, digita o código do coach na tela
   inicial ("Tem um coach?") e fica vinculado. Os treinos que o coach enviar
   aparecem no perfil dele, em destaque na tela inicial e marcados como
-  **"Do seu coach"** em Treinos, com as datas do bloco de 8 semanas e aviso
+  **"Do seu coach"** em Treinos, com as datas do bloco e aviso
   quando estiver para vencer. Ele registra série a série normalmente
   (timer, esforço, PRs, evolução) e também pode criar os próprios treinos.
   - **Observações para o coach**: na tela do treino, durante o registro
@@ -110,7 +124,7 @@ São três contas gratuitas. Faça nesta ordem:
 2. Com o projeto aberto, vá em **SQL Editor**, cole o conteúdo inteiro de
    [`supabase/schema.sql`](supabase/schema.sql) e clique em **Run**.
    Isso cria as tabelas (perfis, vínculos, treinos, envios com bloco de
-   8 semanas, sessões, comentários/observações, opiniões) e as permissões
+   4 ou 8 semanas, sessões, comentários/observações, opiniões) e as permissões
    de segurança.
    - **Já rodou o `schema.sql` antes destes ajustes?** Não precisa rodar de
      novo: cole só o arquivo
@@ -176,6 +190,17 @@ São três contas gratuitas. Faça nesta ordem:
      seleção pessoal. Sem ela, os Meus treinos funcionam só neste
      aparelho e o app avisa na tela. Quem rodar o `schema.sql` atual
      já recebe tudo junto e não precisa da migração.
+   - **Atualização da progressão por semana (quem já publicou)?** Rode
+     só a
+     [`supabase/migracao-progressao.sql`](supabase/migracao-progressao.sql)
+     no SQL Editor **antes** de subir a atualização do app no GitHub
+     (uma vez; rodar de novo não quebra nada). Ela adiciona o tamanho
+     do bloco (4 ou 8) e a progressão aos treinos, o tamanho do bloco
+     aos envios e à sessão. Treino e envio antigos continuam em 8
+     semanas. Sem ela, o app segue funcionando e o treino com
+     progressão fica só neste aparelho, com aviso na tela ao salvar.
+     Quem rodar o `schema.sql` atual já recebe tudo junto e não
+     precisa da migração.
 3. Vá em **Settings → API** e copie dois valores: a **Project URL** e a
    chave **anon public**. Você vai usar os dois na Vercel.
 4. (Recomendado para teste) Em **Authentication → Providers → Email**,
@@ -299,12 +324,14 @@ com texto livre de spam: título e texto são montados no servidor.
 - **Início**: no topo, **⭐ Meus treinos**, o planejamento pessoal da
   pessoa: lista compacta dos treinos que ela escolheu, na ordem dela,
   com número, tipo, resumo e esforço esperado. Tocar num treino abre a
-  prévia ali mesmo (exercícios com séries × meta e descanso, blocos de
+  prévia ali mesmo (selo **"Semana X de Y"**, prescrição da semana já
+  ajustada pela progressão, com espiar as outras semanas; exercícios
+  com séries × meta, descanso e orientação de carga, blocos de
   aquecimento/condicionamento/acessórios) e só então o botão de
   começar; subir/descer e tirar da seleção ficam discretos dentro da
   prévia. Sem seleção, aparece o treino do dia em destaque (o do
   coach, quando houver) e o convite para montar os Meus treinos.
-  Depois: semana do bloco de 8 semanas, vínculo com o coach para o
+  Depois: semana do bloco pessoal, vínculo com o coach para o
   aluno e, no fim da tela, o **hub pessoal**: cartões de peso/IMC,
   medidas, evolução e PR mais recente.
 - **Meus treinos (planejamento pessoal)**: em **Treinos**, cada treino
@@ -342,10 +369,16 @@ com texto livre de spam: título e texto são montados no servidor.
   (evolução, PRs, comentários, ajustes).
 - **Criação guiada**: primeiro o **tipo do treino** — **Força** (modelo
   pronto, copiar ou do zero → nome → exercícios → séries/descanso →
-  esforço esperado → **Complementos** → revisar) ou **Só
+  **Semanas** → esforço esperado → **Complementos** → revisar) ou **Só
   condicionamento** (nome → blocos escritos → esforço → revisar, sem
-  carga nem evolução; no registro a pessoa conclui com esforço e
-  observação). Editar um treino permite converter o tipo.
+  carga nem evolução nem progressão; no registro a pessoa conclui com
+  esforço e observação). Editar um treino permite converter o tipo.
+- **Semanas (progressão)**: bloco de **4 semanas** como padrão do treino
+  novo, ou 8, escolhido na montagem. Cartões por exercício, sem tabela
+  gigante: escolhe a semana e ajusta séries, meta e carga só do que
+  muda; o resumo de cada cartão mostra a linha inteira (ex.: S1 5×6 ·
+  S2 5×7 · S3 5×8 · S4 5×6↑). O esforço esperado se adapta ao tamanho
+  do bloco, subindo aos poucos e aliviando na última semana.
 - **Blocos complementares**: cada treino pode ter **Aquecimento**,
   **Condicionamento** e **Acessórios** em texto livre de orientação
   (ex.: EMOM, rounds, accessory work), sem registro de evolução. O
@@ -427,9 +460,17 @@ supabase/
                         treinos ficam na tela inicial e em que ordem;
                         remoção guardada para o treino do coach não
                         voltar sozinho)
+  migracao-progressao.sql  progressão por semana e bloco de 4 ou 8
+                        semanas (treino, envio e sessão; antigo
+                        continua em 8)
 ```
 
 ## Limites conhecidos desta versão
+
+- A semana atual de um treino próprio usa a data de início do bloco
+  pessoal (Ajustes, com tamanho 4 ou 8); a do treino do coach usa a
+  data de início do envio. Se o bloco vencer e ninguém renovar, a
+  semana fica travada na última até renovar ou começar um bloco novo.
 
 - O histórico (sessões, PRs) fica salvo no aparelho e também na conta;
   ao entrar em outro aparelho, as sessões da conta são trazidas de volta.

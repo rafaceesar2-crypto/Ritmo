@@ -136,3 +136,9 @@ summary{cursor:pointer;font-weight:700}
   .plan-head{padding:14px 16px}
   .plan-preview{padding:2px 16px 16px}
 }
+
+/* Progressão por semana: espiar semanas na prévia e resumo no editor */
+.peek-weeks{margin:10px 0 2px}
+.peek-chips{margin:8px 0 2px}
+.peek-chips .chip{padding:7px 12px;font-size:13px}
+.week-summary{margin:4px 0 10px;line-height:1.5;word-break:break-word}

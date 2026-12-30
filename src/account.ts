@@ -1,4 +1,4 @@
-import { blockEndDate, type Measurement, type PersonProfile, type Session, type Workout, type WorkoutFolder } from './data'
+import { blockEndDate, workoutBlockWeeks, type BlockWeeks, type Measurement, type PersonProfile, type Session, type Workout, type WorkoutFolder } from './data'
 import { getClient } from './supabase'
 
 /**
@@ -20,10 +20,20 @@ export interface StudentSession {
   studentId: string; studentName: string; workoutName: string
   date: string; effortDone: number | null
 }
-/** Treino enviado a um aluno, com o bloco de 8 semanas. */
+/** Treino enviado a um aluno, com o bloco de 4 ou 8 semanas. */
 export interface AssignmentInfo {
   id: string; workoutId: string; workoutName: string
   studentId: string; studentName: string; blockStart: string; blockEnd: string
+  blockWeeks: BlockWeeks
+}
+/** Tamanho do bloco de um envio: coluna nova, ou inferido das datas
+ *  (envio antigo, de antes da migração da progressão). */
+const assignmentWeeks = (r: Record<string, unknown>): BlockWeeks => {
+  if (r.block_weeks === 4 || r.block_weeks === 8) return r.block_weeks
+  const start = new Date(String(r.block_start) + 'T12:00:00').getTime()
+  const end = new Date(String(r.block_end) + 'T12:00:00').getTime()
+  const days = Math.round((end - start) / 86400000) + 1
+  return days <= 35 ? 4 : 8
 }
 /** Comentário do coach ou observação do aluno (mesma conversa). */
 export interface CommentMsg {
@@ -34,6 +44,7 @@ export interface CommentMsg {
 /** Sessão completa de um aluno, para a ficha de evolução do coach. */
 export interface StudentSessionFull {
   id: string; workoutName: string; date: string; week: number | null
+  blockWeeks: BlockWeeks | null
   effortDone: number | null; effortExpected: [number, number] | null
   sets: Session['sets']
 }
@@ -287,13 +298,20 @@ const workoutFromRow = (w: Record<string, unknown>, id: string): Workout => ({
   accessories: (w.accessories as string) ?? undefined,
   folderId: (w.folder_id as string) ?? null,
   tags: Array.isArray(w.tags) ? (w.tags as string[]) : [],
+  blockWeeks: w.block_weeks === 4 ? 4 : 8,
+  progression: (w.progression as Workout['progression']) ?? undefined,
   createdAt: (w.created_at as string) ?? undefined,
 })
 const isUuid = (v?: string | null) =>
   !!v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
 /** Colunas que podem ainda não existir se uma migração não rodou. */
 const missingCol = (m: string) =>
-  /kind|warmup|conditioning|accessories|folder_id|tags/.test(m)
+  /kind|warmup|conditioning|accessories|folder_id|tags|block_weeks|progression/.test(m)
+const missingProgressionCol = (m: string) => /block_weeks|progression/.test(m)
+const PROGRESSION_MIGRATION =
+  'Para sincronizar a progressão por semana, rode a migração ' +
+  'supabase/migracao-progressao.sql no Supabase e salve o treino de novo. ' +
+  'O treino ficou salvo neste aparelho.'
 const workoutPayload = (workout: Workout) => ({
   name: workout.name, effort: workout.effort, items: workout.items,
   kind: workout.kind ?? 'forca', warmup: workout.warmup || null,
@@ -301,6 +319,8 @@ const workoutPayload = (workout: Workout) => ({
   accessories: workout.accessories || null,
   folder_id: isUuid(workout.folderId) ? workout.folderId : null,
   tags: workout.tags ?? [],
+  block_weeks: workoutBlockWeeks(workout),
+  progression: workout.progression ?? {},
 })
 
 /**
@@ -313,8 +333,13 @@ export async function saveWorkoutRemote(ownerId: string, workout: Workout): Prom
   const c = client()
   const full = workoutPayload(workout)
   const { folder_id: _f, tags: _t, ...noLibrary } = full
-  const { kind: _k, warmup: _w, conditioning: _c, accessories: _a, ...base } = noLibrary
-  const tries = [full, noLibrary, base]
+  const { block_weeks: _bw, progression: _pr, ...noProgression } = noLibrary
+  const { kind: _k, warmup: _w, conditioning: _c, accessories: _a, ...base } = noProgression
+  const tries = [full, noLibrary, noProgression, base]
+  // Progressão/bloco de 4 não somem em silêncio: sem a migração, o erro
+  // aparece na tela em vez de salvar o treino sem a progressão.
+  const carriesProgression = workoutBlockWeeks(workout) === 4
+    || !!workout.progression && Object.keys(workout.progression).length > 0
   let lastError: Error | null = null
   for (const payload of tries) {
     if (workout.remoteId) {
@@ -324,12 +349,16 @@ export async function saveWorkoutRemote(ownerId: string, workout: Workout): Prom
       if (!error && data?.length) return workout.remoteId
       if (!error) throw new Error('O banco não aceitou salvar o treino na conta.')
       lastError = new Error(friendly(error.message))
+      if (missingProgressionCol(error.message) && carriesProgression)
+        throw new Error(PROGRESSION_MIGRATION)
       if (!missingCol(error.message)) throw lastError
     } else {
       const { data, error } = await c.from('workouts')
         .insert({ coach_id: ownerId, ...payload }).select('id').single()
       if (!error && data) return data.id as string
       lastError = new Error(friendly(error?.message ?? 'Não consegui salvar o treino.'))
+      if (error && missingProgressionCol(error.message) && carriesProgression)
+        throw new Error(PROGRESSION_MIGRATION)
       if (!error || !missingCol(error.message)) throw lastError
     }
   }
@@ -389,11 +418,21 @@ export async function sendWorkoutToStudents(
   const c = client()
   const remoteId = await saveWorkoutRemote(coachId, workout)
   if (studentIds.length) {
-    // Bloco padrão de 8 semanas; reenviar atualiza as datas do bloco.
-    const { error } = await c.from('assignments').upsert(
-      studentIds.map((sid) => ({ workout_id: remoteId, student_id: sid, assigned_by: coachId,
-        block_start: blockStart, block_end: blockEndDate(blockStart) })),
-      { onConflict: 'workout_id,student_id' })
+    // Bloco do treino (4 ou 8 semanas); reenviar atualiza as datas.
+    const weeks = workoutBlockWeeks(workout)
+    const rows = studentIds.map((sid) => ({ workout_id: remoteId, student_id: sid,
+      assigned_by: coachId, block_start: blockStart,
+      block_end: blockEndDate(blockStart, weeks), block_weeks: weeks }))
+    let { error } = await c.from('assignments')
+      .upsert(rows, { onConflict: 'workout_id,student_id' })
+    if (error && missingProgressionCol(error.message)) {
+      // Sem a migração, o envio segue com as datas certas do bloco;
+      // só a coluna do tamanho fica para depois.
+      const retry = await c.from('assignments').upsert(
+        rows.map(({ block_weeks: _bw, ...r }) => r),
+        { onConflict: 'workout_id,student_id' })
+      error = retry.error
+    }
     if (error) throw new Error(friendly(error.message))
   }
   return remoteId
@@ -402,6 +441,7 @@ export async function sendWorkoutToStudents(
 /** Treinos que o coach criou no banco (para ele reenviar/editar). */
 export async function fetchCoachWorkouts(coachId: string): Promise<Workout[]> {
   const cols = [
+    'id,name,effort,items,kind,warmup,conditioning,accessories,folder_id,tags,block_weeks,progression,created_at',
     'id,name,effort,items,kind,warmup,conditioning,accessories,folder_id,tags,created_at',
     'id,name,effort,items,kind,warmup,conditioning,accessories,created_at',
     'id,name,effort,items,created_at',
@@ -425,23 +465,44 @@ export const fetchOwnWorkouts = fetchCoachWorkouts
 /** Treinos que o aluno recebeu do coach, mais recentes primeiro. */
 export async function fetchReceivedWorkouts(studentId: string): Promise<Workout[]> {
   const c = client()
-  const { data: sent, error } = await c.from('assignments')
-    .select('id,workout_id,assigned_by,created_at,block_start,block_end').eq('student_id', studentId)
-    .order('created_at', { ascending: false })
+  let { data: sent, error } = await c.from('assignments')
+    .select('id,workout_id,assigned_by,created_at,block_start,block_end,block_weeks')
+    .eq('student_id', studentId).order('created_at', { ascending: false })
+  if (error && missingProgressionCol(error.message)) {
+    const retry = await c.from('assignments')
+      .select('id,workout_id,assigned_by,created_at,block_start,block_end')
+      .eq('student_id', studentId).order('created_at', { ascending: false })
+    sent = retry.data as typeof sent; error = retry.error
+  }
   if (error) throw new Error(friendly(error.message))
   if (!sent?.length) return []
-  const [{ data: ws, error: e2 }, { data: coaches }] = await Promise.all([
-    c.from('workouts').select('id,name,effort,items,kind,warmup,conditioning,accessories')
-      .in('id', sent.map((s) => s.workout_id)),
-    c.from('profiles').select('id,name').in('id', [...new Set(sent.map((s) => s.assigned_by))]),
-  ])
+  const workoutCols = [
+    'id,name,effort,items,kind,warmup,conditioning,accessories,block_weeks,progression',
+    'id,name,effort,items,kind,warmup,conditioning,accessories',
+  ]
+  let ws: Record<string, unknown>[] | null = null
+  let e2: { message: string } | null = null
+  for (const select of workoutCols) {
+    const r = await c.from('workouts').select(select)
+      .in('id', sent.map((s) => s.workout_id))
+    ws = r.data as typeof ws; e2 = r.error
+    if (!e2 || !missingCol(e2.message)) break
+  }
+  const { data: coaches } = await c.from('profiles').select('id,name')
+    .in('id', [...new Set(sent.map((s) => s.assigned_by))])
   if (e2) throw new Error(friendly(e2.message))
-  const byId = Object.fromEntries((ws ?? []).map((w) => [w.id, w]))
+  const byId: Record<string, Record<string, unknown>> =
+    Object.fromEntries(((ws ?? []) as Record<string, unknown>[])
+      .map((w: Record<string, unknown>) => [w.id as string, w]))
   const coachName = Object.fromEntries((coaches ?? []).map((p) => [p.id, p.name]))
   return sent.flatMap((s) => {
-    const w = byId[s.workout_id]; if (!w) return []
+    const w = byId[s.workout_id] as Record<string, unknown> | undefined
+    if (!w) return []
     return [{
-      ...workoutFromRow(w as Record<string, unknown>, `coach-${w.id}`),
+      ...workoutFromRow(w, `coach-${w.id as string}`),
+      // O bloco do envio manda no tamanho: é ele que define a semana
+      // atual e o vencimento para o aluno.
+      blockWeeks: assignmentWeeks(s as unknown as Record<string, unknown>),
       origin: 'coach' as const, coachName: coachName[s.assigned_by] ?? 'seu coach',
       coachId: s.assigned_by, assignmentId: s.id,
       blockStart: s.block_start ?? undefined, blockEnd: s.block_end ?? undefined,
@@ -499,23 +560,39 @@ export async function saveMyPlanRemote(userId: string, entries: MyPlanEntry[]) {
 
 /** Grava a sessão registrada na conta (o coach do aluno consegue ver). */
 export async function pushSessionRemote(userId: string, s: Session, workoutRemoteId?: string) {
-  const { error } = await client().from('sessions').insert({
+  const row = {
     user_id: userId, workout_id: workoutRemoteId ?? null, workout_name: s.workoutName,
-    date: s.date, week: s.week, effort_done: s.effortDone,
+    date: s.date, week: s.week, block_weeks: s.blockWeeks ?? null,
+    effort_done: s.effortDone,
     effort_expected: s.effortExpected, sets: s.sets, note: s.note ?? null,
-  })
+  }
+  let { error } = await client().from('sessions').insert(row)
+  if (error && missingProgressionCol(error.message)) {
+    const { block_weeks: _bw, ...rest } = row
+    const retry = await client().from('sessions').insert(rest)
+    error = retry.error
+  }
   if (error) throw new Error(friendly(error.message))
 }
 
 /** Minhas sessões salvas na conta (para recuperar histórico em outro aparelho). */
 export async function fetchMySessions(userId: string): Promise<Session[]> {
-  const { data, error } = await client().from('sessions')
-    .select('id,workout_id,workout_name,date,week,effort_done,effort_expected,sets,note')
+  let { data, error } = await client().from('sessions')
+    .select('id,workout_id,workout_name,date,week,block_weeks,effort_done,effort_expected,sets,note')
     .eq('user_id', userId).order('date', { ascending: false }).limit(200)
+  if (error && missingProgressionCol(error.message)) {
+    const retry = await client().from('sessions')
+      .select('id,workout_id,workout_name,date,week,effort_done,effort_expected,sets,note')
+      .eq('user_id', userId).order('date', { ascending: false }).limit(200)
+    data = retry.data as typeof data; error = retry.error
+  }
   if (error) throw new Error(friendly(error.message))
   return (data ?? []).map((r) => ({
     id: r.id, workoutId: r.workout_id ?? '', workoutName: r.workout_name,
-    date: r.date, week: r.week ?? 1, effortDone: r.effort_done ?? 0,
+    date: r.date, week: r.week ?? 1,
+    blockWeeks: (r as Record<string, unknown>).block_weeks === 4 ? 4 as BlockWeeks
+      : (r as Record<string, unknown>).block_weeks === 8 ? 8 as BlockWeeks : undefined,
+    effortDone: r.effort_done ?? 0,
     effortExpected: (r.effort_expected as [number, number]) ?? [0, 0],
     sets: r.sets as Session['sets'], note: r.note ?? undefined,
   }))
@@ -539,9 +616,15 @@ export async function fetchStudentSessions(students: StudentInfo[]): Promise<Stu
 /** Todos os envios do coach, com datas do bloco (avisos de vencimento). */
 export async function fetchCoachAssignments(coachId: string, students: StudentInfo[]): Promise<AssignmentInfo[]> {
   const c = client()
-  const { data, error } = await c.from('assignments')
-    .select('id,workout_id,student_id,block_start,block_end')
+  let { data, error } = await c.from('assignments')
+    .select('id,workout_id,student_id,block_start,block_end,block_weeks')
     .eq('assigned_by', coachId).order('block_end')
+  if (error && missingProgressionCol(error.message)) {
+    const retry = await c.from('assignments')
+      .select('id,workout_id,student_id,block_start,block_end')
+      .eq('assigned_by', coachId).order('block_end')
+    data = retry.data as typeof data; error = retry.error
+  }
   if (error) throw new Error(friendly(error.message))
   if (!data?.length) return []
   const { data: ws } = await c.from('workouts').select('id,name')
@@ -552,19 +635,27 @@ export async function fetchCoachAssignments(coachId: string, students: StudentIn
     id: a.id, workoutId: a.workout_id, workoutName: wName[a.workout_id] ?? 'Treino',
     studentId: a.student_id, studentName: sName[a.student_id] ?? 'Aluno',
     blockStart: a.block_start, blockEnd: a.block_end,
+    blockWeeks: assignmentWeeks(a as unknown as Record<string, unknown>),
   }))
 }
 
-/** Renova o bloco por mais 8 semanas (a partir do fim atual ou de hoje, se já venceu). */
+/** Renova o bloco pelo mesmo tamanho (4 ou 8 semanas), a partir do
+ *  fim atual ou de hoje, se já venceu. */
 export async function renewAssignment(a: AssignmentInfo): Promise<AssignmentInfo> {
   const today = new Date().toISOString().slice(0, 10)
   const start = a.blockEnd >= today
     ? (() => { const d = new Date(a.blockEnd + 'T12:00:00'); d.setDate(d.getDate() + 1)
         return d.toISOString().slice(0, 10) })()
     : today
-  const end = blockEndDate(start)
-  const { error } = await client().from('assignments')
-    .update({ block_start: start, block_end: end }).eq('id', a.id)
+  const end = blockEndDate(start, a.blockWeeks)
+  let { error } = await client().from('assignments')
+    .update({ block_start: start, block_end: end, block_weeks: a.blockWeeks })
+    .eq('id', a.id)
+  if (error && missingProgressionCol(error.message)) {
+    const retry = await client().from('assignments')
+      .update({ block_start: start, block_end: end }).eq('id', a.id)
+    error = retry.error
+  }
   if (error) throw new Error(friendly(error.message))
   return { ...a, blockStart: start, blockEnd: end }
 }
@@ -631,12 +722,20 @@ export async function markCommentsRead(ids: string[]) {
 
 /** Sessões completas de um aluno (ficha de evolução na aba Alunos). */
 export async function fetchStudentSessionsFull(studentId: string): Promise<StudentSessionFull[]> {
-  const { data, error } = await client().from('sessions')
-    .select('id,workout_name,date,week,effort_done,effort_expected,sets')
+  let { data, error } = await client().from('sessions')
+    .select('id,workout_name,date,week,block_weeks,effort_done,effort_expected,sets')
     .eq('user_id', studentId).order('date', { ascending: false }).limit(60)
+  if (error && missingProgressionCol(error.message)) {
+    const retry = await client().from('sessions')
+      .select('id,workout_name,date,week,effort_done,effort_expected,sets')
+      .eq('user_id', studentId).order('date', { ascending: false }).limit(60)
+    data = retry.data as typeof data; error = retry.error
+  }
   if (error) throw new Error(friendly(error.message))
   return (data ?? []).map((r) => ({
     id: r.id, workoutName: r.workout_name, date: r.date, week: r.week,
+    blockWeeks: (r as Record<string, unknown>).block_weeks === 4 ? 4 as BlockWeeks
+      : (r as Record<string, unknown>).block_weeks === 8 ? 8 as BlockWeeks : null,
     effortDone: r.effort_done,
     effortExpected: (r.effort_expected as [number, number]) ?? null,
     sets: r.sets as Session['sets'],

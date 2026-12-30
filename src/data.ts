@@ -4,6 +4,17 @@ export type EffortLevel = 'leve' | 'moderado' | 'puxado' | 'limite'
 export interface Exercise { id: string; name: string; group: string; unit: Unit }
 export interface WorkoutExercise { exerciseId: string; sets: number; target: string; restSec: number }
 export type WorkoutKind = 'forca' | 'condicionamento'
+/** Tamanho do bloco do treino: 4 semanas (padrão em treino novo) ou 8. */
+export type BlockWeeks = 4 | 8
+/** Orientação de carga numa semana da progressão. */
+export type LoadGuide = 'leve' | 'mesma' | 'pesado' | 'percentual'
+/** Ajuste de um exercício numa semana; campo ausente herda a semana
+ *  anterior (ou a base, na semana 1). */
+export interface WeekOverride {
+  sets?: number; target?: string; load?: LoadGuide; loadPct?: number
+}
+/** Progressão por semana: exerciseId -> semana (1..8) -> ajuste. */
+export type Progression = Record<string, Record<string, WeekOverride>>
 export interface Workout {
   id: string; name: string; effort: EffortLevel; items: WorkoutExercise[]
   /** Tipo do treino; ausente = força (treinos antigos). */
@@ -14,12 +25,16 @@ export interface Workout {
   origin?: 'coach'; coachName?: string
   /** Id do treino no banco, quando ele existe no Supabase. */
   remoteId?: string
-  /** Bloco de 8 semanas do treino enviado pelo coach (datas ISO). */
+  /** Bloco do treino enviado pelo coach (datas ISO). */
   coachId?: string; assignmentId?: string; blockStart?: string; blockEnd?: string
   /** Biblioteca do coach/admin: pasta e etiquetas (aluno não categoriza). */
   folderId?: string | null; tags?: string[]
   /** Criação (ISO), para ordenar a biblioteca por mais recentes. */
   createdAt?: string
+  /** Bloco de 4 ou 8 semanas; ausente = 8 (treinos antigos). */
+  blockWeeks?: BlockWeeks
+  /** Progressão por semana dos exercícios de força. */
+  progression?: Progression
 }
 /** Pasta da biblioteca de treinos do coach/admin. */
 export interface WorkoutFolder { id: string; name: string; remoteId?: string }
@@ -30,7 +45,9 @@ export interface LocalNote {
 }
 export interface SetLog { exerciseId: string; setIndex: number; result: string; load: string; done: boolean }
 export interface Session {
-  id: string; workoutId: string; workoutName: string; date: string; week: number
+  id: string; workoutId: string; workoutName: string; date: string
+  /** Semana do bloco em que a sessão foi feita (1..blockWeeks). */
+  week: number; blockWeeks?: BlockWeeks
   effortDone: number; effortExpected: [number, number]; sets: SetLog[]; note?: string
 }
 export interface Feedback { id: string; date: string; stars: number; text: string }
@@ -53,6 +70,8 @@ export interface AppState {
   exercises: Exercise[]; workouts: Workout[]; folders: WorkoutFolder[]
   sessions: Session[]; feedback: Feedback[]; notes: LocalNote[]
   theme: 'claro' | 'escuro' | 'sistema'; blockStart: string; blockName: string
+  /** Tamanho do bloco pessoal (Ajustes); padrão 4 em aparelho novo. */
+  blockWeeks: BlockWeeks
   person: PersonProfile; measurements: Measurement[]
   /** Planejamento pessoal ("Meus treinos"): chaves ordenadas dos treinos
    *  escolhidos (remoteId quando existe no banco, senão o id local). */
@@ -98,11 +117,77 @@ export const EFFORTS: Record<EffortLevel, { label: string; desc: string; base: [
   limite: { label: 'No limite', desc: 'Quase não sobra nada no tanque', base: [8, 9] },
 }
 
-/** Faixa de esforço esperado na semana do bloco (sobe aos poucos, alivia na última). */
-export function expectedEffort(level: EffortLevel, week: number): [number, number] {
+/** Faixa de esforço esperado na semana do bloco (sobe aos poucos, alivia
+ *  na última). Adapta-se ao bloco de 4 ou 8 semanas; no de 8 o
+ *  comportamento é o de sempre. */
+export function expectedEffort(level: EffortLevel, week: number,
+  blockWeeks: BlockWeeks = 8): [number, number] {
   const [lo, hi] = EFFORTS[level].base
-  const bump = week >= 8 ? -1 : Math.floor((week - 1) / 3) * 0.5
+  const step = blockWeeks === 4 ? 2 : 3
+  const bump = week >= blockWeeks ? -1 : Math.floor((week - 1) / step) * 0.5
   return [Math.max(1, lo + bump), Math.min(10, hi + bump)]
+}
+
+/* ---------------- Progressão por semana ---------------- */
+/** Tamanho do bloco de um treino (antigo sem o campo = 8 semanas). */
+export const workoutBlockWeeks = (w: Workout): BlockWeeks =>
+  w.blockWeeks === 4 ? 4 : 8
+export const hasProgression = (w: Workout): boolean =>
+  !!w.progression && Object.values(w.progression)
+    .some((weeks) => Object.values(weeks).some((o) => o && Object.keys(o).length))
+export interface EffectiveItem extends WorkoutExercise {
+  load?: LoadGuide; loadPct?: number; adjusted: boolean
+}
+/** Prescrição de um exercício numa semana: base + ajustes das semanas
+ *  até ela, em ordem (semana sem ajuste herda a anterior). */
+export function effectiveItem(item: WorkoutExercise,
+  progression: Progression | undefined, week: number): EffectiveItem {
+  const out: EffectiveItem = { ...item, adjusted: false }
+  const weeks = progression?.[item.exerciseId]
+  if (!weeks) return out
+  for (let w = 1; w <= week; w++) {
+    const o = weeks[String(w)]; if (!o) continue
+    if (o.sets != null) out.sets = o.sets
+    if (o.target) out.target = o.target
+    if (o.load) { out.load = o.load; out.loadPct = o.loadPct }
+    out.adjusted = true
+  }
+  return out
+}
+export const LOAD_GUIDES: Record<LoadGuide, string> = {
+  leve: 'carga mais leve', mesma: 'mesma carga',
+  pesado: 'carga mais pesada', percentual: 'percentual da última carga',
+}
+/** Texto curto da orientação de carga, ex.: "carga +5%". */
+export function loadGuideText(eff: EffectiveItem): string | null {
+  if (!eff.load) return null
+  if (eff.load === 'percentual')
+    return `carga ${eff.loadPct && eff.loadPct > 0 ? '+' : ''}${eff.loadPct ?? 0}%`
+  return LOAD_GUIDES[eff.load]
+}
+/** Carga sugerida pelo percentual sobre a última registrada (kg). */
+export function suggestedLoad(lastLoad: string, eff: EffectiveItem): number | null {
+  if (eff.load !== 'percentual' || eff.loadPct == null) return null
+  const last = parseFloat(lastLoad.replace(',', '.'))
+  if (!isFinite(last) || last <= 0) return null
+  return Math.round(last * (1 + eff.loadPct / 100) * 2) / 2
+}
+/** Limpa a progressão para salvar: só exercícios do treino, semanas do
+ *  bloco e ajustes com algum campo. Devolve undefined se sobrar nada. */
+export function cleanProgression(progression: Progression | undefined,
+  items: WorkoutExercise[], blockWeeks: BlockWeeks): Progression | undefined {
+  if (!progression) return undefined
+  const out: Progression = {}
+  for (const it of items) {
+    const weeks = progression[it.exerciseId]; if (!weeks) continue
+    const kept: Record<string, WeekOverride> = {}
+    for (let w = 1; w <= blockWeeks; w++) {
+      const o = weeks[String(w)]
+      if (o && Object.keys(o).length) kept[String(w)] = o
+    }
+    if (Object.keys(kept).length) out[it.exerciseId] = kept
+  }
+  return Object.keys(out).length ? out : undefined
 }
 
 const E: [string, string, Unit][] = [
@@ -186,18 +271,20 @@ export function initialState(): AppState {
   return {
     exercises: seedExercises(), workouts: [], folders: [], sessions: [], feedback: [], notes: [],
     theme: 'sistema', blockStart: new Date().toISOString().slice(0, 10), blockName: 'Meu bloco',
+    blockWeeks: 4,
     person: emptyPerson(), measurements: [], myPlan: [], myPlanOff: [],
   }
 }
 
-export function currentWeek(blockStart: string): number {
+export function currentWeek(blockStart: string, blockWeeks: BlockWeeks = 8): number {
   const days = Math.floor((Date.now() - new Date(blockStart + 'T12:00:00').getTime()) / 86400000)
-  return Math.min(8, Math.max(1, Math.floor(days / 7) + 1))
+  return Math.min(blockWeeks, Math.max(1, Math.floor(days / 7) + 1))
 }
 
-/** Fim do bloco de 8 semanas: início + 55 dias (56 dias contando o primeiro). */
-export function blockEndDate(startIso: string): string {
-  const d = new Date(startIso + 'T12:00:00'); d.setDate(d.getDate() + 55)
+/** Fim do bloco: início + (semanas × 7 − 1) dias. Bloco de 8 = +55,
+ *  como sempre; bloco de 4 = +27. */
+export function blockEndDate(startIso: string, blockWeeks: BlockWeeks = 8): string {
+  const d = new Date(startIso + 'T12:00:00'); d.setDate(d.getDate() + blockWeeks * 7 - 1)
   return d.toISOString().slice(0, 10)
 }
 /** Dias até o bloco vencer (negativo = já venceu). */
@@ -216,11 +303,11 @@ export const M10_EXTRA_EXERCISES: Exercise[] = [
 export interface M10Seed { workout: Omit<Workout, 'id' | 'folderId'>; tags: string[] }
 export const M10_FOLDER = 'Planilha M10'
 export const M10_WORKOUTS: M10Seed[] = [
-  { tags: ['força'], workout: { name: 'Força 1', kind: 'forca', effort: 'puxado', items: [
+  { tags: ['força'], workout: { name: 'Força 1', kind: 'forca', effort: 'puxado', blockWeeks: 4, items: [
     m10Item('agachamento-livre', 5, 6, 90), m10Item('barra-fixa-pull-up', 5, 6, 90),
     m10Item('desenvolvimento-com-barra', 4, 8, 60), m10Item('mesa-flexora', 4, 8, 60),
     m10Item('lateral-squat', 4, 8, 60), m10Item('elevacao-lateral', 4, 8, 60)] } },
-  { tags: ['força'], workout: { name: 'Força 2', kind: 'forca', effort: 'puxado', items: [
+  { tags: ['força'], workout: { name: 'Força 2', kind: 'forca', effort: 'puxado', blockWeeks: 4, items: [
     m10Item('levantamento-terra', 5, 6, 90), m10Item('supino-reto-com-barra', 5, 6, 90),
     m10Item('agachamento-bulgaro', 4, 8, 60), m10Item('remada-curvada-com-barra', 4, 8, 60),
     m10Item('step-up-subida-no-banco', 4, 8, 60), m10Item('paralelas-dips', 4, 8, 60)] } },
