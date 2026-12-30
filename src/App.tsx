@@ -99,6 +99,7 @@ export default function App() {
   const [coachAssignments, setCoachAssignments] = useState<AssignmentInfo[]>([])
   const isCoach = profile?.role === 'coach'
   const [toast, setToast] = useState('')
+  const stateRef = useRef(state); stateRef.current = state
   const week = currentWeek(state.blockStart)
 
   useEffect(() => {
@@ -121,13 +122,40 @@ export default function App() {
         const prof = await fetchProfileOrCreate(userId)
         if (!alive || !prof) return
         setProfile(prof); setDemo(false); setShowAuth(false); localStorage.removeItem('ritmo-demo')
-        const remoteMeasures = await fetchMeasurements(userId).catch(() => [])
+        let remoteMeasures: Measurement[] = []
+        try { remoteMeasures = await fetchMeasurements(userId) }
+        catch { setToast('Não consegui puxar suas medidas da conta agora. Confira a conexão e reabra o app.') }
         if (!alive) return
-        setState((st) => ({ ...st,
-          person: { ...st.person, ...prof.person,
-            name: prof.person.name || st.person.name,
-            photo: prof.person.photo || st.person.photo },
+        // Mescla campo a campo: campo vazio de um lado nunca apaga o
+        // preenchido do outro. O que só existe neste aparelho (ex.:
+        // preenchido antes da migração rodar) sobe para a conta agora,
+        // para aparecer nos outros aparelhos sem precisar salvar de novo.
+        const local = stateRef.current
+        const mergedPerson: PersonProfile = {
+          name: prof.person.name || local.person.name,
+          birthDate: prof.person.birthDate || local.person.birthDate,
+          weightKg: prof.person.weightKg ?? local.person.weightKg,
+          heightCm: prof.person.heightCm ?? local.person.heightCm,
+          photo: prof.person.photo || local.person.photo,
+        }
+        const localOnlyMeasures = local.measurements
+          .filter((m) => !remoteMeasures.some((r) => r.id === m.id))
+        setState((st) => ({ ...st, person: mergedPerson,
           measurements: mergeMeasurements(st.measurements, remoteMeasures) }))
+        const personNeedsUpload =
+          (!prof.person.birthDate && !!mergedPerson.birthDate) ||
+          (prof.person.weightKg == null && mergedPerson.weightKg != null) ||
+          (prof.person.heightCm == null && mergedPerson.heightCm != null) ||
+          (!prof.person.photo && !!mergedPerson.photo)
+        if (personNeedsUpload || localOnlyMeasures.length) {
+          try {
+            if (personNeedsUpload) await updatePersonProfile(userId, mergedPerson)
+            for (const m of localOnlyMeasures) await saveMeasurementRemote(userId, m)
+          } catch (e) {
+            if (alive) setToast(e instanceof Error ? e.message
+              : 'Perfil e medidas ainda não sincronizaram com a conta.')
+          }
+        }
         if (prof.role === 'coach') {
           const [sts, mine] = await Promise.all([fetchStudents(userId), fetchCoachWorkouts(userId)])
           if (!alive) return
@@ -145,7 +173,11 @@ export default function App() {
         const remoteSessions = await fetchMySessions(userId).catch(() => [])
         if (alive && remoteSessions.length)
           setState((st) => ({ ...st, sessions: mergeSessions(st.sessions, remoteSessions) }))
-      } catch { /* sem rede: segue com o que está no aparelho */ }
+      } catch (e) {
+        if (alive) setToast(e instanceof Error
+          ? `Não consegui sincronizar com a conta: ${e.message}`
+          : 'Sem conexão com a conta agora: seguindo com o que está neste aparelho.')
+      }
     })()
     return () => { alive = false }
   }, [userId, authNonce])
@@ -1823,6 +1855,23 @@ function ProfileScreen({ state, setState, profile, userId, toast, onProfileName 
   const [height, setHeight] = useState(person.heightCm ? String(person.heightCm / 100).replace('.', ',') : '')
   const [photo, setPhoto] = useState(person.photo)
   const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
+  // Se os dados da conta chegarem depois da tela abrir, preenche o
+  // formulário (sem atropelar o que a pessoa já digitou nesta visita).
+  const syncedRef = useRef(JSON.stringify(person))
+  useEffect(() => {
+    const key = JSON.stringify(person)
+    if (key === syncedRef.current) return
+    const untouched = JSON.stringify({ name, birthDate,
+      weightKg: parseNum(weight), heightCm: parseHeightCm(height), photo })
+      === syncedRef.current
+    syncedRef.current = key
+    if (!untouched) return
+    setName(person.name || profile?.name || ''); setBirthDate(person.birthDate)
+    setWeight(person.weightKg ? String(person.weightKg).replace('.', ',') : '')
+    setHeight(person.heightCm ? String(person.heightCm / 100).replace('.', ',') : '')
+    setPhoto(person.photo)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [person])
   const age = ageFrom(birthDate)
   const bmi = bmiOf(parseNum(weight), parseHeightCm(height))
 
@@ -1844,9 +1893,12 @@ function ProfileScreen({ state, setState, profile, userId, toast, onProfileName 
     if (next.name) onProfileName(next.name)
     try {
       if (userId && profile) await updatePersonProfile(userId, next)
+      syncedRef.current = JSON.stringify(next)
       toast(userId && profile ? 'Perfil salvo e sincronizado! ✅' : 'Perfil salvo neste aparelho!')
     } catch (e) {
-      toast(e instanceof Error ? e.message : 'Perfil salvo neste aparelho.')
+      // Falha de sincronização aparece na tela e fica, não só num aviso rápido.
+      setError(e instanceof Error ? e.message
+        : 'Não consegui sincronizar o perfil com a conta. Tente de novo.')
     }
     setBusy(false)
   }
@@ -1909,6 +1961,7 @@ function Measures({ state, setState, userId, toast }: {
   userId: string | null; toast: (s: string) => void
 }) {
   const list = [...state.measurements].sort((a, b) => b.date.localeCompare(a.date))
+  const [error, setError] = useState('')
   const [editing, setEditing] = useState<Measurement | null>(null)
   const [date, setDate] = useState(todayIso())
   const [vals, setVals] = useState<Record<string, string>>({})
@@ -1932,13 +1985,23 @@ function Measures({ state, setState, userId, toast }: {
     setEditing(null)
     if (userId) {
       try { await saveMeasurementRemote(userId, m); toast('Avaliação salva e sincronizada! ✅') }
-      catch { toast('Avaliação salva neste aparelho.') }
+      catch (e) {
+        setError(e instanceof Error ? e.message
+          : 'Não consegui sincronizar a avaliação com a conta. Ela ficou neste aparelho.')
+      }
     } else toast('Avaliação salva neste aparelho!')
   }
   async function remove(m: Measurement) {
     if (!confirm(`Excluir a avaliação de ${fmtDate(m.date)}?`)) return
     setState((st) => ({ ...st, measurements: st.measurements.filter((x) => x.id !== m.id) }))
-    if (userId) await deleteMeasurementRemote(m.id).catch(() => {})
+    if (userId) {
+      try { await deleteMeasurementRemote(m.id) }
+      catch (e) {
+        setError(e instanceof Error ? e.message
+          : 'A avaliação saiu deste aparelho, mas não consegui excluir da conta.')
+        return
+      }
+    }
     toast('Avaliação excluída.')
   }
   return (
@@ -1947,6 +2010,7 @@ function Measures({ state, setState, userId, toast }: {
         {!editing && <button className="primary" onClick={() => open()}>+ Nova avaliação</button>}</div>
       <p className="muted small">Medidas em centímetros, por data. Cada avaliação compara
         automaticamente com a anterior.</p>
+      {error && <p className="warn">{error}</p>}
       {editing && <div className="note-box">
         <label className="field">Data da avaliação
           <input type="date" value={date} max={todayIso()}

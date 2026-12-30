@@ -101,16 +101,22 @@ export async function fetchProfile(userId: string): Promise<Profile | null> {
   return profileFromRow(data as Record<string, unknown>)
 }
 
-/** Salva os dados da aba Perfil na conta (sincroniza entre aparelhos). */
+/** Salva os dados da aba Perfil na conta (sincroniza entre aparelhos).
+ *  Confirma que a linha foi mesmo atualizada: update barrado por RLS
+ *  afeta 0 linhas SEM gerar erro, e era assim que o perfil "salvava"
+ *  no celular mas não aparecia no outro aparelho. */
 export async function updatePersonProfile(userId: string, person: PersonProfile) {
-  const { error } = await client().from('profiles').update({
+  const { data, error } = await client().from('profiles').update({
     name: person.name.trim(), birth_date: person.birthDate || null,
     weight_kg: person.weightKg, height_cm: person.heightCm,
     photo: person.photo || null,
-  }).eq('id', userId)
+  }).eq('id', userId).select('id')
   if (error) throw new Error(/birth_date|weight_kg|height_cm|photo/.test(error.message)
     ? 'Para sincronizar o perfil, rode a migração supabase/migracao-perfil-blocos.sql no Supabase.'
     : friendly(error.message))
+  if (!data?.length) throw new Error(
+    'O perfil ficou só neste aparelho: o banco não aceitou a gravação. ' +
+    'Rode a migração supabase/migracao-sincronia-perfil.sql no Supabase e salve de novo.')
 }
 
 /** Perfil (foto, idade, peso, altura) de uma pessoa vinculada/admin. */
@@ -144,13 +150,17 @@ const measureToRow = (userId: string, m: Measurement) => ({
 export async function fetchMeasurements(userId: string): Promise<Measurement[]> {
   const { data, error } = await client().from('measurements')
     .select('*').eq('user_id', userId).order('date', { ascending: false })
-  if (error) return [] // migração ainda não rodada: segue só com o aparelho
+  // Erro aqui NÃO vira lista vazia em silêncio: quem chama decide o aviso.
+  if (error) throw new Error(friendly(error.message))
   return (data ?? []).map((r) => measureFromRow(r as Record<string, unknown>))
 }
 export async function saveMeasurementRemote(userId: string, m: Measurement) {
-  const { error } = await client().from('measurements')
-    .upsert(measureToRow(userId, m), { onConflict: 'id' })
+  const { data, error } = await client().from('measurements')
+    .upsert(measureToRow(userId, m), { onConflict: 'id' }).select('id')
   if (error) throw new Error(friendly(error.message))
+  if (!data?.length) throw new Error(
+    'A avaliação ficou só neste aparelho: o banco não aceitou a gravação. ' +
+    'Rode a migração supabase/migracao-sincronia-perfil.sql no Supabase e salve de novo.')
 }
 export async function deleteMeasurementRemote(id: string) {
   const { error } = await client().from('measurements').delete().eq('id', id)

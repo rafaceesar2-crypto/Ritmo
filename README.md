@@ -147,6 +147,13 @@ São três contas gratuitas. Faça nesta ordem:
      no SQL Editor (uma vez; rodar de novo não quebra nada) e tente
      enviar de novo. Quem rodar o `schema.sql` atual já recebe a
      correção junto e não precisa da migração.
+   - **Perfil ou medidas preenchidos num aparelho não aparecem no
+     outro?** Rode só a
+     [`supabase/migracao-sincronia-perfil.sql`](supabase/migracao-sincronia-perfil.sql)
+     no SQL Editor (uma vez; rodar de novo não quebra nada), suba a
+     atualização do app e abra o Ritmo no aparelho onde os dados estão
+     preenchidos: o app sobe o que falta para a conta sozinho e aí
+     aparece nos outros aparelhos.
 3. Vá em **Settings → API** e copie dois valores: a **Project URL** e a
    chave **anon public**. Você vai usar os dois na Vercel.
 4. (Recomendado para teste) Em **Authentication → Providers → Email**,
