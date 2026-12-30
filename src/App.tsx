@@ -1,0 +1,1359 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AppState, EFFORTS, EffortLevel, Exercise, GROUPS, Session, SetLog, TEMPLATES,
+  Workout, WorkoutExercise, blockEndDate, currentWeek, daysToExpire, expectedEffort,
+  initialState, slug,
+} from './data'
+import { useAppState } from './store'
+import { pushFeedback, supabaseEnabled } from './supabase'
+import {
+  AssignmentInfo, CommentMsg, Profile, Role, StudentInfo, StudentSession,
+  StudentSessionFull, currentUserId, fetchCoachAssignments, fetchCoachComments,
+  fetchCoachWorkouts, fetchComments, fetchMyCoach, fetchMySessions,
+  fetchProfileOrCreate, fetchReceivedWorkouts, fetchStudentNotes,
+  fetchStudentSessions, fetchStudentSessionsFull, fetchStudents, linkToCoach,
+  markCommentsRead, onAuthChange, postComment, pushSessionRemote, renewAssignment,
+  sendWorkoutToStudents, signIn, signOut, signUp, unlink,
+} from './account'
+
+type Tab = 'inicio' | 'treinos' | 'exercicios' | 'evolucao' | 'prs' | 'ajustes' | 'alunos'
+const TABS: { id: Tab; label: string; icon: string }[] = [
+  { id: 'inicio', label: 'Início', icon: '⌂' }, { id: 'treinos', label: 'Treinos', icon: '▤' },
+  { id: 'exercicios', label: 'Exercícios', icon: '☰' }, { id: 'evolucao', label: 'Evolução', icon: '↗' },
+  { id: 'prs', label: 'PRs', icon: '★' }, { id: 'ajustes', label: 'Ajustes', icon: '⚙' },
+]
+const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+const fmtDate = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' })
+const uid = () => Math.random().toString(36).slice(2, 10)
+const todayIso = () => new Date().toISOString().slice(0, 10)
+/** Texto do vencimento do bloco: faltando 7 dias ou menos, ou vencido. */
+function expiryText(endIso?: string): string | null {
+  if (!endIso) return null
+  const d = daysToExpire(endIso)
+  if (d < 0) return `Bloco vencido em ${fmtDate(endIso)}`
+  if (d === 0) return 'Bloco vence hoje'
+  if (d <= 7) return `Bloco vence em ${d} dia(s), ${fmtDate(endIso)}`
+  return null
+}
+const blockLine = (w: Workout) => w.blockStart && w.blockEnd
+  ? `Bloco de 8 semanas: ${fmtDate(w.blockStart)} a ${fmtDate(w.blockEnd)}` : null
+
+export default function App() {
+  const [state, setState] = useAppState()
+  const [tab, setTab] = useState<Tab>('inicio')
+  const [activeWorkout, setActiveWorkout] = useState<Workout | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState<Workout | null>(null)
+  const [sending, setSending] = useState<Workout | null>(null)
+  const [userId, setUserId] = useState<string | null>(null)
+  const [profile, setProfile] = useState<Profile | null>(null)
+  const [authReady, setAuthReady] = useState(!supabaseEnabled)
+  const [demo, setDemo] = useState(() => !supabaseEnabled || localStorage.getItem('ritmo-demo') === '1')
+  const [students, setStudents] = useState<StudentInfo[]>([])
+  const [myCoach, setMyCoach] = useState<{ id: string; name: string } | null>(null)
+  const [coachComments, setCoachComments] = useState<CommentMsg[]>([])
+  const [coachAssignments, setCoachAssignments] = useState<AssignmentInfo[]>([])
+  const isCoach = profile?.role === 'coach'
+  const [toast, setToast] = useState('')
+  const week = currentWeek(state.blockStart)
+
+  useEffect(() => {
+    const dark = state.theme === 'escuro' || (state.theme === 'sistema' && matchMedia('(prefers-color-scheme: dark)').matches)
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  }, [state.theme])
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 4000); return () => clearTimeout(t) }, [toast])
+
+  useEffect(() => {
+    if (!supabaseEnabled) return
+    void currentUserId().then((id) => { setUserId(id); setAuthReady(true) })
+    return onAuthChange((id) => { setUserId(id); setAuthReady(true) })
+  }, [])
+
+  useEffect(() => {
+    if (!userId) { setProfile(null); setStudents([]); setMyCoach(null); setCoachComments([]); setCoachAssignments([]); return }
+    let alive = true
+    void (async () => {
+      try {
+        const prof = await fetchProfileOrCreate(userId)
+        if (!alive || !prof) return
+        setProfile(prof); setDemo(false); localStorage.removeItem('ritmo-demo')
+        if (prof.role === 'coach') {
+          const [sts, mine] = await Promise.all([fetchStudents(userId), fetchCoachWorkouts(userId)])
+          if (!alive) return
+          setStudents(sts)
+          setCoachAssignments(await fetchCoachAssignments(userId, sts).catch(() => []))
+          setState((st) => ({ ...st, workouts: mergeWorkouts(st.workouts, mine) }))
+        } else {
+          const [coach, received] = await Promise.all([fetchMyCoach(userId), fetchReceivedWorkouts(userId)])
+          if (!alive) return
+          setMyCoach(coach)
+          setCoachComments(await fetchCoachComments(userId).catch(() => []))
+          setState((st) => ({ ...st, workouts: mergeWorkouts(st.workouts, received),
+            exercises: ensureExercises(st.exercises, received) }))
+        }
+        const remoteSessions = await fetchMySessions(userId).catch(() => [])
+        if (alive && remoteSessions.length)
+          setState((st) => ({ ...st, sessions: mergeSessions(st.sessions, remoteSessions) }))
+      } catch { /* sem rede: segue com o que está no aparelho */ }
+    })()
+    return () => { alive = false }
+  }, [userId])
+
+  const exById = useMemo(() => Object.fromEntries(state.exercises.map((e) => [e.id, e])), [state.exercises])
+
+  function saveSession(s: Session) {
+    const before = prMap(state)
+    setState((st) => ({ ...st, sessions: [s, ...st.sessions] }))
+    if (userId && profile)
+      void pushSessionRemote(userId, s, activeWorkout?.remoteId).catch(() => {})
+    const after = prMap({ ...state, sessions: [s, ...state.sessions] })
+    const newPrs = Object.keys(after).filter((id) => after[id].value > (before[id]?.value ?? 0))
+    setToast(newPrs.length
+      ? `Nova PR! ${newPrs.map((id) => exById[id]?.name).filter(Boolean).join(', ')} 🏆`
+      : 'Treino registrado. Bom trabalho! 💪')
+    setActiveWorkout(null); setTab('evolucao')
+  }
+
+  function saveWorkout(w: Workout, newEx: Exercise[]) {
+    setState((st) => ({
+      ...st,
+      workouts: editing ? st.workouts.map((x) => x.id === editing.id ? { ...w, id: x.id, remoteId: x.remoteId } : x)
+        : [...st.workouts, w],
+      exercises: [...st.exercises, ...newEx.filter((e) => !st.exercises.some((x) => x.id === e.id))],
+    }))
+    const saved = editing ? { ...w, id: editing.id, remoteId: editing.remoteId } : w
+    setCreating(false); setEditing(null)
+    if (isCoach && userId) { setSending(saved); setToast(editing ? 'Treino atualizado!' : 'Treino criado! Agora escolha os alunos.') }
+    else { setTab('treinos'); setToast(editing ? 'Treino atualizado!' : 'Treino criado!') }
+  }
+
+  async function handleSignOut() {
+    await signOut().catch(() => {})
+    setProfile(null); setStudents([]); setMyCoach(null); setTab('inicio')
+    setState((st) => ({ ...st, workouts: st.workouts.filter((w) => w.origin !== 'coach') }))
+    setToast('Você saiu da conta.')
+  }
+
+  /** Observação do aluno: vai direto ao coach; sem vínculo, fica no aparelho. */
+  async function addNote(text: string, workout?: Workout, exerciseName?: string) {
+    const note = { id: uid(), date: todayIso(), text, sent: false,
+      workoutName: workout?.name, exerciseName }
+    const coachId = workout?.coachId ?? myCoach?.id
+    if (userId && profile?.role === 'aluno' && coachId) {
+      try {
+        await postComment({ coachId, studentId: userId, authorId: userId,
+          authorRole: 'aluno', text, workoutId: workout?.remoteId,
+          workoutName: workout?.name, exerciseName })
+        setState((st) => ({ ...st, notes: [{ ...note, sent: true }, ...st.notes] }))
+        setToast('Observação enviada para seu coach! 📩'); return
+      } catch { /* cai para guardar no aparelho */ }
+    }
+    setState((st) => ({ ...st, notes: [note, ...st.notes] }))
+    setToast(profile?.role === 'aluno'
+      ? 'Observação guardada. Ela é enviada quando você vincular seu coach.'
+      : 'Observação guardada neste aparelho.')
+  }
+
+  const tabs = isCoach
+    ? [...TABS.slice(0, 5), { id: 'alunos' as Tab, label: 'Alunos', icon: '👥' }, TABS[5]]
+    : TABS
+
+  if (supabaseEnabled && !demo && !userId) {
+    return (
+      <div className="app">
+        <header className="top"><div className="logo">🏋️ Ritmo</div></header>
+        <main>
+          {!authReady
+            ? <div className="card"><p className="muted">Carregando…</p></div>
+            : <LoginScreen toast={setToast}
+                demo={() => { localStorage.setItem('ritmo-demo', '1'); setDemo(true) }} />}
+        </main>
+        {toast && <div className="toast">{toast}</div>}
+      </div>
+    )
+  }
+
+  return (
+    <div className="app">
+      <header className="top">
+        <div className="logo">🏋️ Ritmo</div>
+        <div className="muted small">
+          {profile ? <>{profile.name} · <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}</b> · </> : null}
+          Semana {week} de 8
+        </div>
+      </header>
+      <main>
+        {activeWorkout
+          ? <SessionScreen workout={activeWorkout} state={state} week={week}
+              onCancel={() => setActiveWorkout(null)} onSave={saveSession}
+              onNote={(text, exerciseName) => void addNote(text, activeWorkout, exerciseName)} />
+          : sending && userId
+          ? <SendWorkout workout={sending} coachId={userId} students={students}
+              refreshStudents={async () => setStudents(await fetchStudents(userId))}
+              onDone={(remoteId, count) => {
+                setState((st) => ({ ...st, workouts: st.workouts.map((w) =>
+                  w.id === sending.id ? { ...w, remoteId } : w) }))
+                setSending(null); setTab('treinos')
+                setToast(count ? `Treino enviado para ${count} aluno(s)! 📩` : 'Treino salvo. Envie quando quiser em Treinos.')
+              }}
+              onCancel={() => { setSending(null); setTab('treinos') }} />
+          : creating || editing
+          ? <CreateWorkout state={state} initial={editing ?? undefined}
+              onCancel={() => { setCreating(false); setEditing(null) }} onSave={saveWorkout} />
+          : <>
+              {tab === 'inicio' && <Home state={state} week={week} go={setTab}
+                start={setActiveWorkout} create={() => setCreating(true)}
+                profile={profile} myCoach={myCoach} toast={setToast}
+                coachComments={coachComments}
+                expiringCount={coachAssignments.filter((a) => daysToExpire(a.blockEnd) <= 7).length}
+                markRead={async () => {
+                  const ids = coachComments.filter((c) => !c.readAt).map((c) => c.id)
+                  await markCommentsRead(ids).catch(() => {})
+                  setCoachComments(coachComments.map((c) => ({ ...c, readAt: c.readAt ?? new Date().toISOString() })))
+                }}
+                onLinked={async () => { if (userId) {
+                  const coach = await fetchMyCoach(userId)
+                  setMyCoach(coach)
+                  // Observações guardadas sem vínculo vão para o coach agora.
+                  if (coach) for (const n of state.notes.filter((x) => !x.sent)) {
+                    try {
+                      await postComment({ coachId: coach.id, studentId: userId,
+                        authorId: userId, authorRole: 'aluno', text: n.text,
+                        workoutName: n.workoutName, exerciseName: n.exerciseName })
+                      setState((st) => ({ ...st, notes: st.notes.map((x) =>
+                        x.id === n.id ? { ...x, sent: true } : x) }))
+                    } catch { /* tenta de novo depois */ }
+                  }
+                  const received = await fetchReceivedWorkouts(userId)
+                  setState((st) => ({ ...st, workouts: mergeWorkouts(st.workouts, received),
+                    exercises: ensureExercises(st.exercises, received) }))
+                } }} />}
+              {tab === 'treinos' && <Workouts state={state} start={setActiveWorkout} create={() => setCreating(true)}
+                isCoach={isCoach} edit={setEditing} send={setSending}
+                onNote={(text, w, exerciseName) => void addNote(text, w, exerciseName)}
+                remove={(id) => setState((st) => ({ ...st, workouts: st.workouts.filter((w) => w.id !== id) }))} />}
+              {tab === 'exercicios' && <Exercises state={state}
+                add={(e) => setState((st) => ({ ...st, exercises: [...st.exercises, e] }))} />}
+              {tab === 'evolucao' && <Evolution state={state} week={week} />}
+              {tab === 'prs' && <Prs state={state} />}
+              {tab === 'alunos' && profile && userId && <Students profile={profile} coachId={userId}
+                students={students} setStudents={setStudents} toast={setToast}
+                create={() => setCreating(true)} go={setTab} state={state}
+                edit={setEditing} send={setSending}
+                assignments={coachAssignments} setAssignments={setCoachAssignments} />}
+              {tab === 'ajustes' && <Settings state={state} setState={setState} toast={setToast}
+                profile={profile} myCoach={myCoach} demo={demo}
+                signOut={handleSignOut}
+                enterAccount={() => { localStorage.removeItem('ritmo-demo'); setDemo(false) }} />}
+            </>}
+      </main>
+      {toast && <div className="toast">{toast}</div>}
+      <nav className="bottom">
+        {tabs.map((t) => (
+          <button key={t.id} className={tab === t.id && !activeWorkout && !creating && !editing && !sending ? 'on' : ''}
+            onClick={() => { setTab(t.id); setActiveWorkout(null); setCreating(false); setEditing(null); setSending(null) }}>
+            <span className="ic">{t.icon}</span>{t.label}
+          </button>
+        ))}
+      </nav>
+    </div>
+  )
+}
+
+
+/* ---------------- Contas: mesclar dados do banco com os do aparelho ---------------- */
+function mergeWorkouts(local: Workout[], remote: Workout[]): Workout[] {
+  const remoteIds = new Set(remote.map((w) => w.remoteId))
+  return [...remote, ...local.filter((w) => !w.remoteId || !remoteIds.has(w.remoteId))]
+}
+/** Exercícios personalizados do coach ganham nome legível no aparelho do aluno. */
+function ensureExercises(local: Exercise[], workouts: Workout[]): Exercise[] {
+  const known = new Set(local.map((e) => e.id))
+  const missing = workouts.flatMap((w) => w.items.map((i) => i.exerciseId))
+    .filter((id, i, all) => !known.has(id) && all.indexOf(id) === i)
+    .map((id) => ({
+      id, group: 'Do coach', unit: 'kg' as const,
+      name: id.replace(/-[a-z0-9]{4}$/, '').replace(/-/g, ' ')
+        .replace(/^./, (c) => c.toUpperCase()),
+    }))
+  return missing.length ? [...local, ...missing] : local
+}
+function mergeSessions(local: Session[], remote: Session[]): Session[] {
+  const key = (x: Session) => `${x.date}|${x.workoutName}|${x.effortDone}|${x.sets.length}`
+  const seen = new Set(local.map(key))
+  return [...local, ...remote.filter((x) => !seen.has(key(x)))]
+    .sort((a, b) => b.date.localeCompare(a.date))
+}
+
+/* ---------------- Entrar / criar conta ---------------- */
+function LoginScreen({ toast, demo }: { toast: (s: string) => void; demo: () => void }) {
+  const [mode, setMode] = useState<'entrar' | 'criar'>('entrar')
+  const [name, setName] = useState(''); const [email, setEmail] = useState('')
+  const [password, setPassword] = useState(''); const [role, setRole] = useState<Role>('aluno')
+  const [busy, setBusy] = useState(false); const [error, setError] = useState('')
+
+  async function submit() {
+    setBusy(true); setError('')
+    try {
+      if (mode === 'criar') {
+        const r = await signUp(email.trim(), password, name.trim(), role)
+        toast(r.needsEmailConfirm
+          ? 'Conta criada! Confirme pelo link no seu e-mail e depois entre.'
+          : 'Conta criada. Bem-vindo(a) ao Ritmo!')
+        if (r.needsEmailConfirm) setMode('entrar')
+      } else {
+        await signIn(email.trim(), password)
+        toast('Bem-vindo(a) de volta!')
+      }
+    } catch (e) { setError(e instanceof Error ? e.message : 'Algo deu errado. Tente de novo.') }
+    setBusy(false)
+  }
+
+  return (
+    <section>
+      <h1>{mode === 'criar' ? 'Criar sua conta' : 'Entrar no Ritmo'}</h1>
+      <p className="muted">Com conta, o <b>coach</b> monta treinos e envia para os alunos,
+        e o <b>aluno</b> recebe o treino pronto no perfil dele.</p>
+      <div className="chips">
+        <button className={mode === 'entrar' ? 'chip on' : 'chip'} onClick={() => setMode('entrar')}>Já tenho conta</button>
+        <button className={mode === 'criar' ? 'chip on' : 'chip'} onClick={() => setMode('criar')}>Criar conta</button>
+      </div>
+      <div className="card">
+        {mode === 'criar' && <>
+          <label className="field">Seu nome
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Maria Silva" /></label>
+          <p className="muted small" style={{ margin: '12px 0 6px' }}>Você é:</p>
+          <div className="grid2">
+            <button className={role === 'aluno' ? 'card pick sel' : 'card pick'} onClick={() => setRole('aluno')}>
+              <b>Aluno</b><span className="muted">Recebo treino do meu coach e registro</span></button>
+            <button className={role === 'coach' ? 'card pick sel' : 'card pick'} onClick={() => setRole('coach')}>
+              <b>Coach</b><span className="muted">Monto treinos e envio para meus alunos</span></button>
+          </div>
+        </>}
+        <label className="field">E-mail
+          <input type="email" autoComplete="email" value={email}
+            onChange={(e) => setEmail(e.target.value)} placeholder="voce@email.com" /></label>
+        <label className="field">Senha
+          <input type="password" autoComplete={mode === 'criar' ? 'new-password' : 'current-password'}
+            value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 6 caracteres" /></label>
+        {error && <p className="warn">{error}</p>}
+        <button className="primary big" disabled={busy || !email.trim() || password.length < 6 || (mode === 'criar' && !name.trim())}
+          onClick={submit}>
+          {busy ? 'Um instante…' : mode === 'criar' ? 'Criar conta' : 'Entrar'}
+        </button>
+      </div>
+      <button className="ghost big" onClick={demo}>Continuar em modo demonstração (sem conta)</button>
+      <p className="muted small">No modo demonstração, tudo fica salvo só neste aparelho,
+        sem coach e sem alunos. Dá para criar conta depois em Ajustes.</p>
+    </section>
+  )
+}
+
+/* ---------------- Coach: enviar treino para alunos ---------------- */
+function SendWorkout({ workout, coachId, students, refreshStudents, onDone, onCancel }: {
+  workout: Workout; coachId: string; students: StudentInfo[]
+  refreshStudents: () => Promise<void>
+  onDone: (remoteId: string, count: number) => void; onCancel: () => void
+}) {
+  const [chosen, setChosen] = useState<string[]>([])
+  const [blockStart, setBlockStart] = useState(todayIso())
+  const [busy, setBusy] = useState(false); const [error, setError] = useState('')
+  useEffect(() => { void refreshStudents().catch(() => {}) }, [])
+  const toggle = (id: string) =>
+    setChosen((c) => c.includes(id) ? c.filter((x) => x !== id) : [...c, id])
+
+  async function send() {
+    setBusy(true); setError('')
+    try {
+      const remoteId = await sendWorkoutToStudents(coachId, workout, chosen, blockStart)
+      onDone(remoteId, chosen.length)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Não consegui enviar. Tente de novo.')
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section>
+      <h1>Enviar “{workout.name}”</h1>
+      <p className="muted">Escolha para quais alunos este treino vai. Ele aparece no
+        perfil de cada um, marcado como treino do coach, e vale por um
+        <b> bloco de 8 semanas</b>. Você e o aluno são avisados quando estiver
+        para vencer.</p>
+      <div className="card">
+        <label className="field">Início do bloco (8 semanas)
+          <input type="date" value={blockStart} onChange={(e) => setBlockStart(e.target.value)} /></label>
+        <p className="muted small">Vai de {fmtDate(blockStart)} até {fmtDate(blockEndDate(blockStart))}.
+          Reenviar o mesmo treino atualiza as datas do bloco.</p>
+      </div>
+      {students.length ? <>
+        <div className="row gap" style={{ marginBottom: 12 }}>
+          <button className="ghost grow" onClick={() => setChosen(students.map((x) => x.id))}>Todos</button>
+          <button className="ghost grow" onClick={() => setChosen([])}>Nenhum</button>
+        </div>
+        <div className="card">
+          {students.map((st) => (
+            <label className="row between line check" key={st.id}>
+              <span>{st.name}</span>
+              <input type="checkbox" checked={chosen.includes(st.id)} onChange={() => toggle(st.id)} />
+            </label>
+          ))}
+        </div>
+      </> : <div className="card">
+        <p>Você ainda não tem alunos vinculados.</p>
+        <p className="muted">Na aba <b>Alunos</b> está seu código de convite: passe para o aluno,
+          ele digita no app dele e vocês ficam vinculados. O treino fica salvo e você
+          envia depois, em Treinos.</p>
+      </div>}
+      {error && <p className="warn">{error}</p>}
+      <button className="primary big" disabled={busy} onClick={send}>
+        {busy ? 'Enviando…' : chosen.length ? `Enviar para ${chosen.length} aluno(s)` : 'Salvar sem enviar'}
+      </button>
+      <button className="ghost big" onClick={onCancel}>Agora não</button>
+    </section>
+  )
+}
+
+/* ---------------- Coach: meus alunos ---------------- */
+function Students({ profile, coachId, students, setStudents, toast, create, go, state, edit, send, assignments, setAssignments }: {
+  profile: Profile; coachId: string; students: StudentInfo[]
+  setStudents: (s: StudentInfo[]) => void; toast: (s: string) => void
+  create: () => void; go: (t: Tab) => void; state: AppState
+  edit: (w: Workout) => void; send: (w: Workout) => void
+  assignments: AssignmentInfo[]; setAssignments: (a: AssignmentInfo[]) => void
+}) {
+  const [sessions, setSessions] = useState<StudentSession[]>([])
+  const [notes, setNotes] = useState<CommentMsg[]>([])
+  const [loading, setLoading] = useState(true)
+  const [openStudent, setOpenStudent] = useState<StudentInfo | null>(null)
+  useEffect(() => {
+    let alive = true
+    void (async () => {
+      try {
+        const sts = await fetchStudents(coachId)
+        if (!alive) return
+        setStudents(sts)
+        const [sess, asg, nts] = await Promise.all([
+          fetchStudentSessions(sts), fetchCoachAssignments(coachId, sts),
+          fetchStudentNotes(coachId).catch(() => [] as CommentMsg[])])
+        if (!alive) return
+        setSessions(sess); setAssignments(asg); setNotes(nts)
+      } catch { /* mantém o que já tinha */ }
+      if (alive) setLoading(false)
+    })()
+    return () => { alive = false }
+  }, [coachId])
+
+  const lastByStudent = (id: string) => sessions.find((x) => x.studentId === id)
+  const expiring = assignments.filter((a) => daysToExpire(a.blockEnd) <= 7)
+  const unread = notes.filter((n) => !n.readAt).length
+  const studentName = (id: string) => students.find((x) => x.id === id)?.name ?? 'Aluno'
+
+  async function renew(a: AssignmentInfo) {
+    try {
+      const updated = await renewAssignment(a)
+      setAssignments(assignments.map((x) => x.id === a.id ? updated : x))
+      toast(`Bloco de ${a.studentName} renovado até ${fmtDate(updated.blockEnd)}! 🔁`)
+    } catch { toast('Não consegui renovar. Tente de novo.') }
+  }
+
+  if (openStudent)
+    return <StudentDetail student={openStudent} coachId={coachId} state={state}
+      assignments={assignments.filter((a) => a.studentId === openStudent.id)}
+      renew={renew} edit={edit} send={send} toast={toast}
+      back={() => setOpenStudent(null)}
+      unlinkStudent={async () => {
+        await unlink(coachId, openStudent.id).catch(() => {})
+        setStudents(students.filter((x) => x.id !== openStudent.id))
+        setOpenStudent(null); toast('Aluno desvinculado.')
+      }} />
+
+  return (
+    <section>
+      <h1>Meus alunos</h1>
+      <div className="card hero">
+        <div className="muted small">SEU CÓDIGO DE CONVITE</div>
+        <div className="invite-code">{profile.inviteCode ?? '—'}</div>
+        <p className="muted">Passe este código para o aluno. No app dele, em
+          “Tem um coach?”, ele digita o código e fica vinculado a você.</p>
+        <button className="ghost" onClick={() => {
+          void navigator.clipboard?.writeText(profile.inviteCode ?? '')
+          toast('Código copiado!')
+        }}>Copiar código</button>
+      </div>
+
+      {expiring.length > 0 && <div className="card alert">
+        <h2>⏰ Blocos vencendo ou vencidos ({expiring.length})</h2>
+        {expiring.map((a) => (
+          <div className="row between line" key={a.id}>
+            <span><b>{a.studentName}</b> · {a.workoutName}<br />
+              <span className="warn small">{expiryText(a.blockEnd)}</span></span>
+            <button className="primary" onClick={() => void renew(a)}>Renovar +8 sem.</button>
+          </div>
+        ))}
+        <p className="muted small">Renovar estende o bloco por mais 8 semanas.
+          Para trocar o treino, abra a ficha do aluno.</p>
+      </div>}
+
+      {notes.length > 0 && <>
+        <h2>Observações dos alunos{unread ? ` (${unread} nova(s))` : ''}</h2>
+        <div className="card">
+          {notes.slice(0, 10).map((n) => (
+            <button className="line note-line" key={n.id}
+              onClick={() => { const st = students.find((x) => x.id === n.studentId); if (st) setOpenStudent(st) }}>
+              <span>{!n.readAt && <b className="warn">● </b>}<b>{studentName(n.studentId)}</b>
+                {n.workoutName ? ` · ${n.workoutName}` : ''}
+                {n.exerciseName ? ` · ${n.exerciseName}` : ''}<br />
+                <span className="muted">{n.text}</span></span>
+              <span className="muted small">{fmtDate(n.createdAt.slice(0, 10))}</span>
+            </button>
+          ))}
+          <p className="muted small">Toque numa observação para abrir a ficha do aluno e responder.</p>
+        </div>
+      </>}
+
+      <button className="primary big" onClick={create}>+ Criar treino e enviar</button>
+      <button className="ghost big" onClick={() => go('treinos')}>Enviar um treino que já existe</button>
+
+      <h2>Alunos vinculados ({students.length})</h2>
+      {loading && <p className="muted">Carregando…</p>}
+      {!loading && !students.length &&
+        <div className="card"><p className="muted">Nenhum aluno ainda. Compartilhe seu código de convite.</p></div>}
+      {students.map((st) => {
+        const last = lastByStudent(st.id)
+        const mine = assignments.filter((a) => a.studentId === st.id)
+        const soon = mine.filter((a) => daysToExpire(a.blockEnd) <= 7)
+        return (
+          <button className="card pick" key={st.id} onClick={() => setOpenStudent(st)}>
+            <b>{st.name}{soon.length ? ' ⏰' : ''}</b>
+            <span className="muted">{last
+              ? `Último treino: ${fmtDate(last.date)} · ${last.workoutName}` +
+                (last.effortDone != null ? ` · esforço ${last.effortDone}/10` : '')
+              : 'Ainda não registrou treino.'}</span>
+            {mine.map((a) => (
+              <span className="muted small" key={a.id}>{a.workoutName}: bloco até {fmtDate(a.blockEnd)}
+                {expiryText(a.blockEnd) ? <span className="warn"> · {expiryText(a.blockEnd)}</span> : ''}</span>
+            ))}
+            <span className="muted small">Toque para ver evolução, comentar e ajustar ›</span>
+          </button>
+        )
+      })}
+
+      {sessions.length > 0 && <>
+        <h2>Treinos recentes dos alunos</h2>
+        <div className="card"><ul className="plain">
+          {sessions.slice(0, 15).map((x, i) => (
+            <li key={i}><span>{fmtDate(x.date)} · {x.studentName} · {x.workoutName}</span>
+              <b>{x.effortDone != null ? `esforço ${x.effortDone}/10` : ''}</b></li>
+          ))}
+        </ul></div>
+      </>}
+    </section>
+  )
+}
+
+/* ---------------- Coach: ficha do aluno ---------------- */
+function StudentDetail({ student, coachId, state, assignments, renew, edit, send, toast, back, unlinkStudent }: {
+  student: StudentInfo; coachId: string; state: AppState
+  assignments: AssignmentInfo[]; renew: (a: AssignmentInfo) => Promise<void>
+  edit: (w: Workout) => void; send: (w: Workout) => void
+  toast: (s: string) => void; back: () => void; unlinkStudent: () => Promise<void>
+}) {
+  const [sessions, setSessions] = useState<StudentSessionFull[]>([])
+  const [comments, setComments] = useState<CommentMsg[]>([])
+  const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    let alive = true
+    void (async () => {
+      try {
+        const [sess, comms] = await Promise.all([
+          fetchStudentSessionsFull(student.id), fetchComments(coachId, student.id)])
+        if (!alive) return
+        setSessions(sess); setComments(comms)
+        const unreadIds = comms.filter((c) => c.authorRole === 'aluno' && !c.readAt).map((c) => c.id)
+        if (unreadIds.length) {
+          await markCommentsRead(unreadIds).catch(() => {})
+          if (alive) setComments(comms.map((c) =>
+            unreadIds.includes(c.id) ? { ...c, readAt: new Date().toISOString() } : c))
+        }
+      } catch { /* mantém vazio */ }
+      if (alive) setLoading(false)
+    })()
+    return () => { alive = false }
+  }, [coachId, student.id])
+
+  const exName = (id: string) => state.exercises.find((e) => e.id === id)?.name
+    ?? id.replace(/-[a-z0-9]{4}$/, '').replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase())
+  const withEffort = sessions.filter((x) => x.effortDone != null)
+  const avg = withEffort.length
+    ? (withEffort.reduce((a, x) => a + (x.effortDone ?? 0), 0) / withEffort.length).toFixed(1) : null
+  const over = sessions.filter((x) => x.effortDone != null && x.effortExpected
+    && x.effortDone > x.effortExpected[1]).length
+  const prs: Record<string, { value: number; text: string; date: string }> = {}
+  for (const sess of [...sessions].reverse())
+    for (const set of sess.sets) {
+      if (!set.done) continue
+      const value = parseFloat((set.load || set.result).replace(',', '.')) || 0
+      if (value > 0 && value >= (prs[set.exerciseId]?.value ?? 0))
+        prs[set.exerciseId] = { value, date: sess.date,
+          text: set.load ? `${set.load} kg${set.result ? ` × ${set.result}` : ''}` : set.result }
+    }
+
+  return (
+    <section>
+      <div className="row between"><h1>{student.name}</h1>
+        <button className="ghost" onClick={back}>‹ Alunos</button></div>
+      {loading && <p className="muted">Carregando ficha…</p>}
+
+      <div className="card">
+        <h2>Evolução</h2>
+        {sessions.length ? <>
+          <div className="grid2">
+            <div className="stat"><b>{sessions.length}</b><span>treinos registrados</span></div>
+            <div className="stat"><b>{avg ?? '—'}</b><span>esforço médio (de 10)</span></div>
+          </div>
+          <p className="muted">{over
+            ? `${over} treino(s) acima do esforço esperado — fique de olho em fadiga.`
+            : 'Treinando dentro do esforço esperado.'}</p>
+          <ul className="plain">{sessions.slice(0, 8).map((x) => (
+            <li key={x.id}><span>{fmtDate(x.date)} · {x.workoutName}</span>
+              <b>{x.effortDone != null
+                ? `esforço ${x.effortDone}/10${x.effortExpected ? ` (esperado ${x.effortExpected[0]}–${x.effortExpected[1]})` : ''}`
+                : ''}</b></li>))}</ul>
+          {Object.keys(prs).length > 0 && <>
+            <h2>PRs do aluno</h2>
+            <ul className="plain">{Object.entries(prs).slice(0, 10).map(([id, pr]) => (
+              <li key={id}><span>{exName(id)}</span><b>{pr.text} · {fmtDate(pr.date)}</b></li>))}</ul>
+          </>}
+        </> : <p className="muted">Ainda não registrou treino.</p>}
+      </div>
+
+      <div className="card">
+        <h2>Treinos enviados e bloco</h2>
+        {assignments.length ? assignments.map((a) => {
+          const w = state.workouts.find((x) => x.remoteId === a.workoutId)
+          return (
+            <div className="line" key={a.id}>
+              <div className="row between"><b>{a.workoutName}</b>
+                <span className="muted small">{fmtDate(a.blockStart)} a {fmtDate(a.blockEnd)}</span></div>
+              {expiryText(a.blockEnd) && <p className="warn small">{expiryText(a.blockEnd)}</p>}
+              <div className="row gap wrap">
+                <button className="ghost" onClick={() => void renew(a)}>Renovar +8 semanas</button>
+                {w && <button className="ghost" onClick={() => edit(w)}>Ajustar treino</button>}
+                {w && <button className="ghost" onClick={() => send(w)}>Reenviar / mudar datas</button>}
+              </div>
+            </div>
+          )
+        }) : <p className="muted">Nenhum treino enviado ainda. Crie em Treinos e envie para {student.name}.</p>}
+      </div>
+
+      <CommentThread title={`Conversa com ${student.name}`} comments={comments}
+        placeholder="Comentar para o aluno: elogio, ajuste, orientação…"
+        onSend={async (text) => {
+          const msg = await postComment({ coachId, studentId: student.id,
+            authorId: coachId, authorRole: 'coach', text })
+          setComments([msg, ...comments]); toast('Comentário enviado para o aluno! 📩')
+        }} />
+
+      <button className="ghost danger big" onClick={() => {
+        if (confirm(`Desvincular ${student.name}? Ele deixa de receber seus treinos.`))
+          void unlinkStudent()
+      }}>Desvincular aluno</button>
+    </section>
+  )
+}
+
+/* ---------------- Conversa coach <-> aluno ---------------- */
+function CommentThread({ title, comments, placeholder, onSend }: {
+  title: string; comments: CommentMsg[]; placeholder: string
+  onSend: (text: string) => Promise<void>
+}) {
+  const [text, setText] = useState(''); const [busy, setBusy] = useState(false)
+  return (
+    <div className="card">
+      <h2>{title}</h2>
+      <textarea placeholder={placeholder} value={text} rows={2}
+        onChange={(e) => setText(e.target.value)} />
+      <button className="primary big" disabled={busy || !text.trim()} onClick={async () => {
+        setBusy(true)
+        try { await onSend(text.trim()); setText('') } catch { /* mantém o texto */ }
+        setBusy(false)
+      }}>{busy ? 'Enviando…' : 'Enviar'}</button>
+      {comments.length ? comments.map((c) => (
+        <p className="line" key={c.id}>
+          <b>{c.authorRole === 'coach' ? 'Coach' : 'Aluno'}</b>
+          {c.workoutName ? <span className="muted"> · {c.workoutName}</span> : null}
+          {c.exerciseName ? <span className="muted"> · {c.exerciseName}</span> : null}
+          <span className="muted small"> · {fmtDate(c.createdAt.slice(0, 10))}</span><br />
+          {c.text}
+        </p>
+      )) : <p className="muted">Nenhuma mensagem ainda.</p>}
+    </div>
+  )
+}
+
+/* ---------------- Aluno: escrever observação ---------------- */
+function NoteComposer({ label, placeholder, exercises, onSend }: {
+  label: string; placeholder: string; exercises?: string[]
+  onSend: (text: string, exerciseName?: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState(''); const [exercise, setExercise] = useState('')
+  if (!open) return <button className="ghost" onClick={() => setOpen(true)}>{label}</button>
+  return (
+    <div className="note-box">
+      {exercises && exercises.length > 0 && (
+        <select value={exercise} onChange={(e) => setExercise(e.target.value)}>
+          <option value="">Sobre o treino todo</option>
+          {exercises.map((name) => <option key={name} value={name}>Sobre: {name}</option>)}
+        </select>)}
+      <textarea placeholder={placeholder} value={text} rows={2}
+        onChange={(e) => setText(e.target.value)} />
+      <div className="row gap">
+        <button className="primary grow" disabled={!text.trim()} onClick={() => {
+          onSend(text.trim(), exercise || undefined); setText(''); setOpen(false)
+        }}>Enviar observação</button>
+        <button className="ghost" onClick={() => setOpen(false)}>Cancelar</button>
+      </div>
+    </div>
+  )
+}
+
+/* ---------------- Aluno: vincular ao coach pelo código ---------------- */
+function LinkCoachCard({ toast, onLinked }: { toast: (s: string) => void; onLinked: () => Promise<void> }) {
+  const [code, setCode] = useState(''); const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  return (
+    <div className="card">
+      <h2>Tem um coach?</h2>
+      <p className="muted">Digite o código de convite que seu coach passou e os
+        treinos que ele montar aparecem aqui, no seu perfil.</p>
+      <div className="row gap">
+        <input className="grow code-input" placeholder="Ex.: ABC234" maxLength={6}
+          value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} />
+        <button className="primary" disabled={busy || code.trim().length < 4} onClick={async () => {
+          setBusy(true); setError('')
+          try {
+            const coachName = await linkToCoach(code.trim())
+            await onLinked()
+            toast(`Vinculado ao coach ${coachName}! 🎉`)
+          } catch (e) { setError(e instanceof Error ? e.message : 'Não consegui vincular.') }
+          setBusy(false)
+        }}>{busy ? '…' : 'Vincular'}</button>
+      </div>
+      {error && <p className="warn">{error}</p>}
+    </div>
+  )
+}
+
+/* ---------------- PRs (maior valor por exercício) ---------------- */
+export function prMap(state: AppState) {
+  const map: Record<string, { value: number; result: string; load: string; date: string }> = {}
+  for (const s of [...state.sessions].reverse())
+    for (const set of s.sets) {
+      if (!set.done) continue
+      const ex = state.exercises.find((e) => e.id === set.exerciseId)
+      const value = parseFloat((ex?.unit === 'kg' ? set.load : set.result).replace(',', '.')) || 0
+      if (value > 0 && value >= (map[set.exerciseId]?.value ?? 0))
+        map[set.exerciseId] = { value, result: set.result, load: set.load, date: s.date }
+    }
+  return map
+}
+const prText = (state: AppState, id: string) => {
+  const pr = prMap(state)[id]; if (!pr) return 'sem PR ainda'
+  const ex = state.exercises.find((e) => e.id === id)
+  return ex?.unit === 'kg' ? `${pr.load} kg${pr.result ? ` × ${pr.result}` : ''}` : `${pr.result} ${ex?.unit ?? ''}`
+}
+
+/* ---------------- Início ---------------- */
+function Home({ state, week, go, start, create, profile, myCoach, toast, onLinked, coachComments, expiringCount, markRead }: {
+  state: AppState; week: number; go: (t: Tab) => void; start: (w: Workout) => void; create: () => void
+  profile: Profile | null; myCoach: { id: string; name: string } | null
+  toast: (s: string) => void; onLinked: () => Promise<void>
+  coachComments: CommentMsg[]; expiringCount: number; markRead: () => Promise<void>
+}) {
+  const coachWorkout = state.workouts.find((w) => w.origin === 'coach')
+  const today = coachWorkout ?? state.workouts[state.sessions.length % Math.max(1, state.workouts.length)]
+  const thisWeek = state.sessions.filter((s) => s.week === week).length
+  const exp = today ? expectedEffort(today.effort, week) : null
+  const expiringMine = state.workouts.filter((w) => w.origin === 'coach' && expiryText(w.blockEnd))
+  const unreadCoach = coachComments.filter((c) => !c.readAt).length
+  return (
+    <section>
+      <h1>O que você vai treinar hoje?</h1>
+      {profile?.role === 'aluno' && expiringMine.map((w) => (
+        <div className="card alert" key={w.id}>
+          <b>⏰ {expiryText(w.blockEnd)}</b>
+          <p className="muted">Seu treino “{w.name}”{w.coachName ? ` do coach ${w.coachName}` : ''} está
+            no fim do bloco de 8 semanas. Fale com seu coach para renovar ou receber o próximo.</p>
+        </div>
+      ))}
+      {profile?.role === 'coach' && expiringCount > 0 && (
+        <button className="card pick alert" onClick={() => go('alunos')}>
+          <b>⏰ {expiringCount} bloco(s) de aluno vencendo ou vencido(s)</b>
+          <span className="muted">Toque para ver quem é e renovar por mais 8 semanas</span>
+        </button>
+      )}
+      {profile?.role === 'aluno' && coachComments.length > 0 && (
+        <div className="card">
+          <div className="row between"><h2>Recados do seu coach{unreadCoach ? ` (${unreadCoach} novo(s))` : ''}</h2>
+            {unreadCoach > 0 && <button className="ghost" onClick={() => void markRead()}>Marcar lidos</button>}</div>
+          {coachComments.slice(0, 5).map((c) => (
+            <p className="line" key={c.id}>{!c.readAt && <b className="warn">● </b>}{c.text}
+              <span className="muted small"> · {fmtDate(c.createdAt.slice(0, 10))}</span></p>
+          ))}
+        </div>
+      )}
+      {today ? (
+        <div className="card hero">
+          <div className="muted small">{today.origin === 'coach'
+            ? `TREINO DO COACH${today.coachName ? ` · ${today.coachName.toUpperCase()}` : ''}`
+            : 'TREINO DE HOJE'}</div>
+          <h2>{today.name}</h2>
+          <p className="muted">{today.items.length} exercícios · esforço esperado {exp![0]}–{exp![1]} de 10 ({EFFORTS[today.effort].label.toLowerCase()})</p>
+          {blockLine(today) && <p className="muted small">{blockLine(today)}
+            {expiryText(today.blockEnd) && <span className="warn"> · {expiryText(today.blockEnd)}</span>}</p>}
+          <ul className="plain">
+            {today.items.map((it, i) => (
+              <li key={i}><span>{state.exercises.find((e) => e.id === it.exerciseId)?.name}</span>
+                <b>{it.sets}×{it.target.replace(' reps', '')}</b></li>
+            ))}
+          </ul>
+          <button className="primary big" onClick={() => start(today)}>Começar treino de hoje</button>
+        </div>
+      ) : <div className="card"><p>Nenhum treino ainda.</p>
+          <button className="primary big" onClick={create}>Criar meu primeiro treino</button></div>}
+      <div className="grid2">
+        <button className="card stat" onClick={() => go('evolucao')}>
+          <b>{thisWeek}</b><span>treinos nesta semana</span></button>
+        <button className="card stat" onClick={() => go('prs')}>
+          <b>{Object.keys(prMap(state)).length}</b><span>PRs registradas</span></button>
+      </div>
+      {profile?.role === 'aluno' && !myCoach &&
+        <LinkCoachCard toast={toast} onLinked={onLinked} />}
+      {profile?.role === 'aluno' && myCoach &&
+        <div className="card"><p>Seu coach: <b>{myCoach.name}</b>. Os treinos que ele
+          enviar aparecem aqui e em Treinos, marcados como “do seu coach”.</p></div>}
+      {profile?.role === 'coach' &&
+        <button className="card pick" onClick={() => go('alunos')}>
+          <b>Área do coach</b>
+          <span className="muted">Seu código de convite, seus alunos e quem já treinou</span></button>}
+      <details className="card">
+        <summary>O bloco inteiro (8 semanas)</summary>
+        <p className="muted">Você está na semana {week}. O esforço esperado sobe aos poucos nas semanas 1 a 7
+          e alivia na semana 8, para o corpo recuperar. Depois é só começar um bloco novo em Ajustes.</p>
+        <div className="weeks">{[1,2,3,4,5,6,7,8].map((w) => (
+          <span key={w} className={w === week ? 'wk on' : 'wk'}>S{w}</span>))}</div>
+      </details>
+    </section>
+  )
+}
+
+/* ---------------- Treinos ---------------- */
+function Workouts({ state, start, create, remove, isCoach, edit, send, onNote }: {
+  state: AppState; start: (w: Workout) => void; create: () => void; remove: (id: string) => void
+  isCoach: boolean; edit: (w: Workout) => void; send: (w: Workout) => void
+  onNote: (text: string, w: Workout, exerciseName?: string) => void
+}) {
+  return (
+    <section>
+      <h1>Seus treinos</h1>
+      {state.workouts.map((w) => (
+        <div className="card" key={w.id}>
+          <div className="row between"><h2>{w.name}</h2>
+            <span className="row gap">
+              {w.origin === 'coach' && <span className="badge coach">Do seu coach{w.coachName ? ` · ${w.coachName}` : ''}</span>}
+              <span className="badge">{EFFORTS[w.effort].label}</span>
+            </span></div>
+          {blockLine(w) && <p className="muted small">{blockLine(w)}
+            {expiryText(w.blockEnd) && <span className="warn"> · {expiryText(w.blockEnd)} — fale com seu coach</span>}</p>}
+          <ul className="plain">
+            {w.items.map((it, i) => (
+              <li key={i}><span>{state.exercises.find((e) => e.id === it.exerciseId)?.name ?? it.exerciseId}</span>
+                <b>{it.sets}×{it.target.replace(' reps', '')}</b></li>
+            ))}
+          </ul>
+          <div className="row gap wrap">
+            <button className="primary grow" onClick={() => start(w)}>Começar</button>
+            {isCoach && w.origin !== 'coach' && <>
+              <button className="ghost" onClick={() => send(w)}>Enviar p/ alunos</button>
+              <button className="ghost" onClick={() => edit(w)}>Editar</button>
+            </>}
+            {w.origin !== 'coach' &&
+              <button className="ghost danger" onClick={() => confirm(`Excluir o treino "${w.name}"?`) && remove(w.id)}>Excluir</button>}
+          </div>
+          {!isCoach && <NoteComposer label="✍️ Observação para o coach"
+            placeholder="Ex.: senti o ombro no supino, posso trocar?"
+            exercises={w.items.map((it) => state.exercises.find((e) => e.id === it.exerciseId)?.name ?? it.exerciseId)}
+            onSend={(text, exerciseName) => onNote(text, w, exerciseName)} />}
+        </div>
+      ))}
+      <button className="primary big" onClick={create}>+ Novo treino</button>
+      {state.notes.length > 0 && <div className="card">
+        <h2>Minhas observações</h2>
+        {state.notes.slice(0, 8).map((n) => (
+          <p className="line" key={n.id}>{n.text}
+            <span className="muted small"> · {fmtDate(n.date)}
+              {n.workoutName ? ` · ${n.workoutName}` : ''}
+              {n.exerciseName ? ` · ${n.exerciseName}` : ''}
+              {n.sent ? ' · enviada ao coach ✓' : ' · guardada neste aparelho'}</span></p>
+        ))}
+      </div>}
+    </section>
+  )
+}
+
+/* ---------------- Exercícios ---------------- */
+function Exercises({ state, add }: { state: AppState; add: (e: Exercise) => void }) {
+  const [q, setQ] = useState(''); const [group, setGroup] = useState('Todos')
+  const [name, setName] = useState('')
+  const list = state.exercises.filter((e) =>
+    (group === 'Todos' || e.group === group) && norm(e.name).includes(norm(q)))
+  return (
+    <section>
+      <h1>Exercícios</h1>
+      <input className="search" placeholder="Buscar exercício…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="chips">
+        {['Todos', ...GROUPS].map((g) => (
+          <button key={g} className={group === g ? 'chip on' : 'chip'} onClick={() => setGroup(g)}>{g}</button>))}
+      </div>
+      <div className="card">
+        {list.map((e) => (
+          <div className="row between line" key={e.id}>
+            <span>{e.name} <span className="muted small">· {e.group}</span></span>
+            <span className="badge">{e.unit}</span>
+          </div>
+        ))}
+        {!list.length && <p className="muted">Nada encontrado. Que tal criar abaixo?</p>}
+      </div>
+      <div className="card">
+        <h2>Novo exercício</h2>
+        <div className="row gap">
+          <input className="grow" placeholder="Nome do exercício" value={name} onChange={(e) => setName(e.target.value)} />
+          <button className="primary" disabled={!name.trim()} onClick={() => {
+            add({ id: slug(name) + '-' + uid().slice(0, 4), name: name.trim(), group: 'Meus', unit: 'kg' }); setName('')
+          }}>Adicionar</button>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/* ---------------- Criação guiada de treino ---------------- */
+function CreateWorkout({ state, onCancel, onSave, initial }: {
+  state: AppState; onCancel: () => void; onSave: (w: Workout, newEx: Exercise[]) => void
+  initial?: Workout
+}) {
+  const [step, setStep] = useState(initial ? 1 : 0)
+  const [name, setName] = useState(initial?.name ?? '')
+  const [items, setItems] = useState<WorkoutExercise[]>(initial?.items.map((i) => ({ ...i })) ?? [])
+  const [effort, setEffort] = useState<EffortLevel>(initial?.effort ?? 'moderado')
+  const [q, setQ] = useState(''); const [newEx, setNewEx] = useState<Exercise[]>([])
+  const allEx = [...state.exercises, ...newEx]
+  const exName = (id: string) => allEx.find((e) => e.id === id)?.name ?? id
+
+  const pick = (items0: WorkoutExercise[], name0: string, effort0: EffortLevel) => {
+    setItems(items0.map((i) => ({ ...i }))); setName(name0); setEffort(effort0); setStep(1)
+  }
+  const toggle = (ex: Exercise) => setItems((its) => its.some((i) => i.exerciseId === ex.id)
+    ? its.filter((i) => i.exerciseId !== ex.id)
+    : [...its, { exerciseId: ex.id, sets: 3, target: ex.unit === 's' ? '30 s' : ex.unit === 'm' ? '40 m' : ex.unit === 'cal' ? '12 cal' : '10 reps', restSec: 60 }])
+
+  return (
+    <section>
+      <div className="row between"><h1>{initial ? 'Editar treino' : 'Novo treino'}</h1>
+        <button className="ghost" onClick={onCancel}>Cancelar</button></div>
+      <div className="steps">{['Começo', 'Nome', 'Exercícios', 'Séries', 'Esforço', 'Revisar'].map((s, i) => (
+        <span key={s} className={i === step ? 'step on' : 'step'}>{s}</span>))}</div>
+
+      {step === 0 && <>
+        <p className="muted">Escolha um modelo pronto, copie um treino seu ou monte do zero.</p>
+        {TEMPLATES.map((t) => (
+          <button className="card pick" key={t.name} onClick={() => pick(t.items, t.name, t.effort)}>
+            <b>{t.name}</b><span className="muted">{t.desc} · {t.items.length} exercícios</span></button>
+        ))}
+        {state.workouts.length > 0 && <h2>Copiar um treino meu</h2>}
+        {state.workouts.map((w) => (
+          <button className="card pick" key={w.id} onClick={() => pick(w.items, w.name + ' (cópia)', w.effort)}>
+            <b>{w.name}</b><span className="muted">{w.items.length} exercícios</span></button>
+        ))}
+        <button className="primary big" onClick={() => pick([], '', 'moderado')}>Montar do zero</button>
+      </>}
+
+      {step === 1 && <>
+        <h2>Como vai se chamar?</h2>
+        <input className="search" placeholder="Ex.: Peito e tríceps" value={name} onChange={(e) => setName(e.target.value)} />
+        <Nav back={() => initial ? onCancel() : setStep(0)} next={() => setStep(2)} nextLabel="Continuar" disabled={!name.trim()} />
+      </>}
+
+      {step === 2 && <>
+        <h2>Quais exercícios?</h2>
+        <input className="search" placeholder="Buscar ou criar exercício…" value={q} onChange={(e) => setQ(e.target.value)} />
+        {q.trim() && !allEx.some((e) => norm(e.name) === norm(q)) && (
+          <button className="ghost" onClick={() => {
+            const ex = { id: slug(q) + '-' + uid().slice(0, 4), name: q.trim(), group: 'Meus', unit: 'kg' as const }
+            setNewEx([...newEx, ex]); toggle(ex); setQ('')
+          }}>+ Criar “{q.trim()}”</button>)}
+        <div className="card">
+          {allEx.filter((e) => norm(e.name).includes(norm(q))).slice(0, 60).map((e) => (
+            <label className="row between line check" key={e.id}>
+              <span>{e.name} <span className="muted small">· {e.group}</span></span>
+              <input type="checkbox" checked={items.some((i) => i.exerciseId === e.id)} onChange={() => toggle(e)} />
+            </label>
+          ))}
+        </div>
+        <Nav back={() => setStep(1)} next={() => setStep(3)} nextLabel={`Continuar (${items.length})`} disabled={!items.length} />
+      </>}
+
+      {step === 3 && <>
+        <h2>Séries, repetições e descanso</h2>
+        {items.map((it, idx) => (
+          <div className="card" key={it.exerciseId}>
+            <b>{exName(it.exerciseId)}</b>
+            <div className="row gap wrap">
+              <Stepper label="Séries" value={it.sets} min={1} max={10}
+                set={(v) => setItems(items.map((x, i) => i === idx ? { ...x, sets: v } : x))} />
+              <label className="field">Meta
+                <input value={it.target} onChange={(e) =>
+                  setItems(items.map((x, i) => i === idx ? { ...x, target: e.target.value } : x))} /></label>
+              <Stepper label="Descanso (s)" value={it.restSec} min={0} max={300} stepBy={15}
+                set={(v) => setItems(items.map((x, i) => i === idx ? { ...x, restSec: v } : x))} />
+            </div>
+          </div>
+        ))}
+        <Nav back={() => setStep(2)} next={() => setStep(4)} nextLabel="Continuar" />
+      </>}
+
+      {step === 4 && <>
+        <h2>Quão puxado esse treino deve ser?</h2>
+        <p className="muted">É o esforço esperado. O Ritmo ajusta a faixa ao longo das 8 semanas do bloco
+          e compara com o esforço que você registrar.</p>
+        {(Object.keys(EFFORTS) as EffortLevel[]).map((k) => (
+          <button key={k} className={effort === k ? 'card pick sel' : 'card pick'} onClick={() => setEffort(k)}>
+            <b>{EFFORTS[k].label}</b><span className="muted">{EFFORTS[k].desc}</span></button>
+        ))}
+        <Nav back={() => setStep(3)} next={() => setStep(5)} nextLabel="Revisar" />
+      </>}
+
+      {step === 5 && <>
+        <h2>Tudo certo?</h2>
+        <div className="card">
+          <div className="row between"><b>{name}</b><span className="badge">{EFFORTS[effort].label}</span></div>
+          <ul className="plain">{items.map((it) => (
+            <li key={it.exerciseId}><span>{exName(it.exerciseId)}</span>
+              <b>{it.sets}×{it.target.replace(' reps', '')} · {it.restSec}s</b></li>))}</ul>
+        </div>
+        <Nav back={() => setStep(4)} nextLabel="Salvar treino"
+          next={() => onSave({ id: uid(), name: name.trim(), effort, items }, newEx)} />
+      </>}
+    </section>
+  )
+}
+function Nav({ back, next, nextLabel, disabled }: { back: () => void; next: () => void; nextLabel: string; disabled?: boolean }) {
+  return <div className="row gap navrow">
+    <button className="ghost grow" onClick={back}>Voltar</button>
+    <button className="primary grow" disabled={disabled} onClick={next}>{nextLabel}</button></div>
+}
+function Stepper({ label, value, set, min, max, stepBy = 1 }: {
+  label: string; value: number; set: (v: number) => void; min: number; max: number; stepBy?: number
+}) {
+  return <label className="field">{label}
+    <span className="stepper">
+      <button onClick={() => set(Math.max(min, value - stepBy))}>−</button>
+      <b>{value}</b>
+      <button onClick={() => set(Math.min(max, value + stepBy))}>+</button>
+    </span></label>
+}
+
+/* ---------------- Registro do treino + timer ---------------- */
+function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
+  workout: Workout; state: AppState; week: number; onCancel: () => void; onSave: (s: Session) => void
+  onNote: (text: string, exerciseName?: string) => void
+}) {
+  const exp = expectedEffort(workout.effort, week)
+  const [sets, setSets] = useState<SetLog[]>(() => workout.items.flatMap((it) => {
+    const last = state.sessions.find((s) => s.sets.some((x) => x.exerciseId === it.exerciseId && x.done))
+    return Array.from({ length: it.sets }, (_, i) => {
+      const prev = last?.sets.filter((x) => x.exerciseId === it.exerciseId)[i]
+      return { exerciseId: it.exerciseId, setIndex: i, result: prev?.result ?? '', load: prev?.load ?? '', done: false }
+    })
+  }))
+  const [effortDone, setEffortDone] = useState(Math.round((exp[0] + exp[1]) / 2))
+  const [timer, setTimer] = useState<{ left: number; total: number; next: string; paused: boolean } | null>(null)
+  const audio = useRef<AudioContext | null>(null)
+
+  useEffect(() => {
+    if (!timer || timer.paused) return
+    if (timer.left <= 0) {
+      try {
+        audio.current ??= new AudioContext()
+        const o = audio.current.createOscillator(); o.frequency.value = 880
+        o.connect(audio.current.destination); o.start(); o.stop(audio.current.currentTime + 0.4)
+      } catch { /* sem som */ }
+      navigator.vibrate?.([200, 100, 200]); return
+    }
+    const t = setTimeout(() => setTimer({ ...timer, left: timer.left - 1 }), 1000)
+    return () => clearTimeout(t)
+  }, [timer])
+
+  const exName = (id: string) => state.exercises.find((e) => e.id === id)?.name ?? id
+  const patch = (idx: number, p: Partial<SetLog>) => setSets(sets.map((s, i) => i === idx ? { ...s, ...p } : s))
+
+  function toggleDone(idx: number) {
+    const s = sets[idx]; const nowDone = !s.done
+    patch(idx, { done: nowDone })
+    if (!nowDone) return
+    const item = workout.items.find((i) => i.exerciseId === s.exerciseId)!
+    const remaining = sets.filter((x, i) => i !== idx && !x.done)
+    if (remaining.length && item.restSec > 0) {
+      const nx = remaining[0]
+      setTimer({ left: item.restSec, total: item.restSec, paused: false,
+        next: `${exName(nx.exerciseId)} · série ${nx.setIndex + 1}` })
+    } else setTimer(null)
+  }
+
+  const doneCount = sets.filter((s) => s.done).length
+  return (
+    <section className="session">
+      <div className="row between"><h1>{workout.name}</h1>
+        <button className="ghost" onClick={() => confirm('Sair sem salvar este treino?') && onCancel()}>Sair</button></div>
+      <p className="muted">Esforço esperado hoje: <b>{exp[0]}–{exp[1]} de 10</b> ({EFFORTS[workout.effort].label.toLowerCase()}).
+        As cargas já vêm preenchidas com a última vez. Toque no número da série ao terminar: o descanso começa sozinho.</p>
+
+      {workout.items.map((it) => (
+        <div className="card" key={it.exerciseId}>
+          <div className="row between"><b>{exName(it.exerciseId)}</b>
+            <span className="muted small">meta {it.sets}×{it.target} · descanso {it.restSec}s</span></div>
+          <NoteComposer label="✍️ Observação neste exercício"
+            placeholder={`Algo sobre ${exName(it.exerciseId)}? Dor, dúvida, troca…`}
+            onSend={(text) => onNote(text, exName(it.exerciseId))} />
+          {sets.map((s, idx) => s.exerciseId !== it.exerciseId ? null : (
+            <div className={s.done ? 'setrow done' : 'setrow'} key={idx}>
+              <button className="setnum" onClick={() => toggleDone(idx)} aria-label={`Série ${s.setIndex + 1}`}>
+                {s.done ? '✓' : s.setIndex + 1}</button>
+              <input inputMode="decimal" placeholder="Resultado" value={s.result}
+                onChange={(e) => patch(idx, { result: e.target.value })} />
+              <input inputMode="decimal" placeholder="Carga (kg)" value={s.load}
+                onChange={(e) => patch(idx, { load: e.target.value })} />
+            </div>
+          ))}
+        </div>
+      ))}
+
+      <div className="card">
+        <b>Quão puxado foi, de verdade? {effortDone} de 10</b>
+        <input type="range" min={1} max={10} value={effortDone} className="range"
+          onChange={(e) => setEffortDone(Number(e.target.value))} />
+        <div className="row between muted small"><span>1 · leve</span><span>10 · no limite</span></div>
+        {effortDone > exp[1] && <p className="warn">Acima do esperado ({exp[0]}–{exp[1]}). Se isso se repetir,
+          pode ser sinal de fadiga acumulando.</p>}
+      </div>
+
+      <div className="card">
+        <b>Observação sobre o treino</b>
+        <p className="muted small">Vai direto para seu coach (ou fica guardada aqui, se você ainda não tem coach vinculado).</p>
+        <NoteComposer label="✍️ Escrever observação"
+          placeholder="Ex.: treino rendeu bem, mas o último exercício pesou…"
+          onSend={(text) => onNote(text)} />
+      </div>
+      <button className="primary big" disabled={!doneCount} onClick={() => onSave({
+        id: uid(), workoutId: workout.id, workoutName: workout.name,
+        date: new Date().toISOString().slice(0, 10), week,
+        effortDone, effortExpected: exp, sets,
+      })}>Salvar treino ({doneCount}/{sets.length} séries)</button>
+
+      {timer && (
+        <div className={timer.left <= 0 ? 'timerbar ring' : 'timerbar'}>
+          <div>
+            <div className="timerclock">{timer.left <= 0 ? 'Vai!' :
+              `${Math.floor(timer.left / 60)}:${String(timer.left % 60).padStart(2, '0')}`}</div>
+            <div className="small">Descanso · próximo: {timer.next}</div>
+            <div className="bar"><i style={{ width: `${Math.max(0, timer.left / timer.total) * 100}%` }} /></div>
+          </div>
+          <div className="row gap">
+            <button onClick={() => setTimer({ ...timer, left: Math.max(0, timer.left - 15) })}>−15s</button>
+            <button onClick={() => setTimer({ ...timer, paused: !timer.paused })}>{timer.paused ? '▶' : '⏸'}</button>
+            <button onClick={() => setTimer({ ...timer, left: timer.left + 15, total: timer.total + 15 })}>+15s</button>
+            <button onClick={() => setTimer(null)}>Pular</button>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+/* ---------------- Evolução ---------------- */
+function Evolution({ state, week }: { state: AppState; week: number }) {
+  const [exId, setExId] = useState('')
+  const weeks = [1, 2, 3, 4, 5, 6, 7, 8].map((w) => {
+    const ss = state.sessions.filter((s) => s.week === w)
+    return { w, done: ss.length ? ss.reduce((a, s) => a + s.effortDone, 0) / ss.length : null,
+      exp: ss.length ? ss[0].effortExpected : expectedEffort('puxado', w) }
+  })
+  const over = state.sessions.filter((s) => s.effortDone > s.effortExpected[1]).length
+  const reading = !state.sessions.length
+    ? 'Registre seu primeiro treino para ver a leitura do bloco aqui.'
+    : over >= 3 ? 'Você tem treinado acima do esforço esperado com frequência: pode estar acumulando fadiga. Considere aliviar uma semana.'
+    : over >= 1 ? 'Na maior parte do tempo você está dentro do esperado, com alguns treinos acima. Fique de olho na recuperação.'
+    : 'Você está dentro do esforço esperado. É assim que a evolução acontece: constância sem se quebrar.'
+  const chosen = exId || state.exercises.find((e) => prMap(state)[e.id])?.id || state.exercises[0]?.id
+  const history = [...state.sessions].reverse().flatMap((s) =>
+    s.sets.filter((x) => x.exerciseId === chosen && x.done).map((x) => ({ date: s.date, ...x })))
+  const ex = state.exercises.find((e) => e.id === chosen)
+  const vals = history.map((h) => parseFloat((ex?.unit === 'kg' ? h.load : h.result).replace(',', '.')) || 0)
+  const max = Math.max(10, ...vals)
+
+  return (
+    <section>
+      <h1>Evolução</h1>
+      <div className="card">
+        <h2>Esforço do bloco — feito × esperado</h2>
+        <svg viewBox="0 0 320 150" className="chart" role="img" aria-label="Gráfico de esforço por semana">
+          {weeks.map(({ w, done, exp }, i) => {
+            const x = 18 + i * 38, y = (v: number) => 132 - v * 12
+            return <g key={w}>
+              <rect x={x} y={y(exp[1])} width="22" height={Math.max(3, y(exp[0]) - y(exp[1]))} className="band" rx="3" />
+              {done !== null && <circle cx={x + 11} cy={y(done)} r="5" className={done > exp[1] ? 'dot over' : 'dot'} />}
+              <text x={x + 11} y="147" textAnchor="middle" className="axis">S{w}</text>
+            </g>
+          })}
+        </svg>
+        <p className="muted small">A faixa verde é o esforço esperado; o ponto é o que você fez. Semana atual: {week}.</p>
+        <p>{reading}</p>
+      </div>
+
+      <div className="card">
+        <h2>Progresso por exercício</h2>
+        <select className="search" value={chosen} onChange={(e) => setExId(e.target.value)}>
+          {state.exercises.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+        </select>
+        <p>PR atual: <b>{prText(state, chosen)}</b></p>
+        {history.length ? <>
+          <div className="bars">{vals.map((v, i) => (
+            <div key={i} className="barcol" title={`${fmtDate(history[i].date)}: ${v}`}>
+              <i style={{ height: `${(v / max) * 100}%` }} /><span>{fmtDate(history[i].date)}</span></div>))}
+          </div>
+          <ul className="plain">{[...history].reverse().slice(0, 8).map((h, i) => (
+            <li key={i}><span>{fmtDate(h.date)} · série {h.setIndex + 1}</span>
+              <b>{h.result}{h.load ? ` × ${h.load} kg` : ''}</b></li>))}</ul>
+        </> : <p className="muted">Sem registros deste exercício ainda.</p>}
+      </div>
+
+      <div className="card">
+        <h2>Histórico</h2>
+        {state.sessions.length ? <ul className="plain">{state.sessions.slice(0, 12).map((s) => (
+          <li key={s.id}><span>{fmtDate(s.date)} · {s.workoutName}</span>
+            <b>esforço {s.effortDone}/10</b></li>))}</ul>
+          : <p className="muted">Nenhum treino registrado ainda.</p>}
+      </div>
+    </section>
+  )
+}
+
+/* ---------------- PRs ---------------- */
+function Prs({ state }: { state: AppState }) {
+  const [q, setQ] = useState(''); const [sort, setSort] = useState<'recentes' | 'nome' | 'grupo'>('recentes')
+  const prs = prMap(state)
+  let list = state.exercises.filter((e) => norm(e.name).includes(norm(q)))
+  if (!q) list = list.filter((e) => prs[e.id])
+  list = [...list].sort((a, b) => sort === 'nome' ? a.name.localeCompare(b.name)
+    : sort === 'grupo' ? a.group.localeCompare(b.group) || a.name.localeCompare(b.name)
+    : (prs[b.id]?.date ?? '').localeCompare(prs[a.id]?.date ?? ''))
+  return (
+    <section>
+      <h1>Suas PRs 🏆</h1>
+      <p className="muted">Os maiores valores que você já registrou, atualizados sozinhos a cada treino.</p>
+      <input className="search" placeholder="Buscar exercício…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="chips">
+        {([['recentes', 'Mais recentes'], ['nome', 'Nome'], ['grupo', 'Grupo']] as const).map(([k, label]) => (
+          <button key={k} className={sort === k ? 'chip on' : 'chip'} onClick={() => setSort(k)}>{label}</button>))}
+      </div>
+      <div className="card">
+        {list.map((e) => (
+          <div className="row between line" key={e.id}>
+            <span>{e.name} <span className="muted small">· {e.group}</span></span>
+            <b>{prs[e.id] ? prText(state, e.id) : <span className="muted">sem PR ainda</span>}</b>
+          </div>
+        ))}
+        {!list.length && <p className="muted">Nenhuma PR ainda. Registre um treino e ela aparece aqui.</p>}
+      </div>
+    </section>
+  )
+}
+
+/* ---------------- Ajustes ---------------- */
+function Settings({ state, setState, toast, profile, myCoach, demo, signOut, enterAccount }: {
+  state: AppState; setState: React.Dispatch<React.SetStateAction<AppState>>; toast: (s: string) => void
+  profile: Profile | null; myCoach: { id: string; name: string } | null; demo: boolean
+  signOut: () => Promise<void>; enterAccount: () => void
+}) {
+  const [stars, setStars] = useState(5); const [text, setText] = useState('')
+  return (
+    <section>
+      <h1>Ajustes</h1>
+      <div className="card">
+        <h2>Sua conta</h2>
+        {profile ? <>
+          <p><b>{profile.name}</b> · perfil <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}</b></p>
+          {profile.role === 'coach' && <p className="muted">Seu código de convite para alunos:
+            {' '}<b className="code-inline">{profile.inviteCode}</b> (também está na aba Alunos)</p>}
+          {profile.role === 'aluno' && <p className="muted">{myCoach
+            ? <>Seu coach: <b>{myCoach.name}</b></>
+            : 'Você ainda não está vinculado a um coach. Na tela inicial dá para digitar o código dele.'}</p>}
+          <button className="ghost" onClick={() => void signOut()}>Sair da conta</button>
+        </> : supabaseEnabled ? <>
+          <p className="muted">Você está no <b>modo demonstração</b>: tudo fica só neste
+            aparelho, sem coach e sem alunos.</p>
+          <button className="primary" onClick={enterAccount}>Entrar ou criar conta</button>
+        </> : <>
+          <p className="muted">Você está no <b>modo demonstração</b>: tudo fica só neste
+            aparelho. As contas de coach e aluno ativam quando o banco de dados
+            (Supabase) for conectado — o passo a passo está no README do projeto.</p>
+        </>}
+      </div>
+      <div className="card">
+        <h2>Aparência</h2>
+        <div className="chips">
+          {([['claro', 'Claro'], ['escuro', 'Escuro'], ['sistema', 'Sistema']] as const).map(([k, label]) => (
+            <button key={k} className={state.theme === k ? 'chip on' : 'chip'}
+              onClick={() => setState((st) => ({ ...st, theme: k }))}>{label}</button>))}
+        </div>
+      </div>
+      <div className="card">
+        <h2>Seu bloco de treino</h2>
+        <label className="field">Nome do bloco
+          <input value={state.blockName} onChange={(e) => setState((st) => ({ ...st, blockName: e.target.value }))} /></label>
+        <label className="field">Início do bloco (8 semanas)
+          <input type="date" value={state.blockStart}
+            onChange={(e) => setState((st) => ({ ...st, blockStart: e.target.value }))} /></label>
+        <p className="muted small">Dados: {profile
+          ? 'conta ativa; seus treinos registrados são salvos na sua conta' +
+            (profile.role === 'aluno' ? ' e seu coach consegue acompanhar.' : '.')
+          : 'modo demonstração — tudo fica salvo neste aparelho, sem conta.'}</p>
+      </div>
+      <div className="card">
+        <h2>Sua opinião</h2>
+        <div className="stars">{[1, 2, 3, 4, 5].map((n) => (
+          <button key={n} className={n <= stars ? 'star on' : 'star'} onClick={() => setStars(n)}>★</button>))}</div>
+        <textarea placeholder="O que você achou do Ritmo? O que travou ou confundiu?" value={text}
+          onChange={(e) => setText(e.target.value)} rows={3} />
+        <button className="primary big" disabled={!text.trim()} onClick={() => {
+          const f = { id: uid(), date: new Date().toISOString().slice(0, 10), stars, text: text.trim() }
+          setState((st) => ({ ...st, feedback: [f, ...st.feedback] })); void pushFeedback(f)
+          setText(''); toast('Opinião registrada. Obrigado!')
+        }}>Enviar opinião</button>
+        {state.feedback.map((f) => (
+          <p key={f.id} className="line">{'★'.repeat(f.stars)} {f.text}
+            <span className="muted small"> · {fmtDate(f.date)}</span></p>))}
+      </div>
+      <div className="card">
+        <h2>Dados neste aparelho</h2>
+        <button className="ghost danger" onClick={() => {
+          if (confirm('Apagar treinos, registros e opiniões deste aparelho e voltar ao início?')) {
+            setState(initialState()); toast('Dados restaurados.')
+          }
+        }}>Restaurar dados iniciais</button>
+      </div>
+    </section>
+  )
+}
