@@ -88,3 +88,10 @@ summary{cursor:pointer;font-weight:700}
 .note-box{margin:10px 0}
 .note-box textarea,.note-box select{margin:0 0 10px}
 .note-line{display:flex;justify-content:space-between;gap:12px;width:100%;text-align:left}
+.avatar{border-radius:50%;object-fit:cover;flex:none}
+.avatar.initials{display:inline-flex;align-items:center;justify-content:center;background:var(--accent);color:var(--on-accent);font-weight:800}
+.block-box{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:10px 0;background:var(--bg)}
+.block-text{white-space:pre-wrap;margin:6px 0 0}
+.file-btn{display:inline-block;cursor:pointer}
+.diff-down{color:var(--accent)}
+.diff-up{color:var(--warn)}

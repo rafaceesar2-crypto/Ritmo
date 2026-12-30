@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AppState, EFFORTS, EffortLevel, Exercise, GROUPS, Session, SetLog, TEMPLATES,
-  Workout, WorkoutExercise, blockEndDate, currentWeek, daysToExpire, expectedEffort,
-  initialState, slug,
+  AppState, EFFORTS, EffortLevel, Exercise, GROUPS, MEASURE_FIELDS, Measurement,
+  PersonProfile, Session, SetLog, TEMPLATES, Workout, WorkoutExercise, WorkoutKind,
+  ageFrom, bmiOf, blockEndDate, currentWeek, daysToExpire, emptyPerson,
+  expectedEffort, fmtNum, initialState, parseHeightCm, parseNum, slug,
 } from './data'
 import { useAppState } from './store'
 import { pushFeedback, supabaseEnabled } from './supabase'
@@ -13,12 +14,14 @@ import {
   fetchAdminOverview, fetchCoachAssignments, fetchCoachComments,
   fetchCoachWorkouts, fetchComments, fetchMyCoach, fetchMySessions,
   fetchProfileOrCreate, fetchReceivedWorkouts, fetchStudentNotes,
+  deleteMeasurementRemote, fetchMeasurements, fetchPersonOf,
   fetchStudentSessions, fetchStudentSessionsFull, fetchStudents, linkToCoach,
   markCommentsRead, onAuthChange, postComment, pushSessionRemote, renewAssignment,
-  sendWorkoutToStudents, signIn, signOut, signUp, unlink,
+  saveMeasurementRemote, sendWorkoutToStudents, signIn, signOut, signUp, unlink,
+  updatePersonProfile,
 } from './account'
 
-type Tab = 'inicio' | 'treinos' | 'exercicios' | 'evolucao' | 'prs' | 'ajustes' | 'alunos' | 'admin'
+type Tab = 'inicio' | 'treinos' | 'exercicios' | 'evolucao' | 'prs' | 'ajustes' | 'alunos' | 'admin' | 'perfil'
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'inicio', label: 'Início', icon: '⌂' }, { id: 'treinos', label: 'Treinos', icon: '▤' },
   { id: 'exercicios', label: 'Exercícios', icon: '☰' }, { id: 'evolucao', label: 'Evolução', icon: '↗' },
@@ -39,6 +42,37 @@ function expiryText(endIso?: string): string | null {
 }
 const blockLine = (w: Workout) => w.blockStart && w.blockEnd
   ? `Bloco de 8 semanas: ${fmtDate(w.blockStart)} a ${fmtDate(w.blockEnd)}` : null
+const isCond = (w: Workout) => w.kind === 'condicionamento'
+const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2)
+  .map((x) => x[0]?.toUpperCase()).join('') || '?'
+function Avatar({ person, size = 44 }: { person?: PersonProfile | null; size?: number }) {
+  return person?.photo
+    ? <img className="avatar" style={{ width: size, height: size }} src={person.photo} alt="" />
+    : <span className="avatar initials" style={{ width: size, height: size, fontSize: size * 0.38 }}>
+        {initials(person?.name ?? '')}</span>
+}
+/** Blocos complementares preenchidos, na ordem de exibição. */
+function Blocks({ w, only }: { w: Workout; only?: ('warmup' | 'conditioning' | 'accessories')[] }) {
+  const all = [
+    ['warmup', '🔥 Aquecimento', w.warmup],
+    ['conditioning', '🫀 Condicionamento', w.conditioning],
+    ['accessories', '🧩 Acessórios', w.accessories],
+  ] as const
+  const list = all.filter(([k, , text]) => text?.trim() && (!only || only.includes(k)))
+  if (!list.length) return null
+  return <>{list.map(([k, label, text]) => (
+    <div className="block-box" key={k}><b>{label}</b>
+      <p className="block-text">{text}</p></div>))}</>
+}
+const personLine = (person?: PersonProfile | null) => {
+  if (!person) return null
+  const age = ageFrom(person.birthDate); const bmi = bmiOf(person.weightKg, person.heightCm)
+  const parts = [age != null ? `${age} anos` : null,
+    person.weightKg ? `${fmtNum(person.weightKg)} kg` : null,
+    person.heightCm ? `${fmtNum(person.heightCm / 100)} m` : null,
+    bmi ? `IMC ${fmtNum(bmi.value)}` : null].filter(Boolean)
+  return parts.length ? parts.join(' · ') : null
+}
 
 export default function App() {
   const [state, setState] = useAppState()
@@ -87,6 +121,13 @@ export default function App() {
         const prof = await fetchProfileOrCreate(userId)
         if (!alive || !prof) return
         setProfile(prof); setDemo(false); setShowAuth(false); localStorage.removeItem('ritmo-demo')
+        const remoteMeasures = await fetchMeasurements(userId).catch(() => [])
+        if (!alive) return
+        setState((st) => ({ ...st,
+          person: { ...st.person, ...prof.person,
+            name: prof.person.name || st.person.name,
+            photo: prof.person.photo || st.person.photo },
+          measurements: mergeMeasurements(st.measurements, remoteMeasures) }))
         if (prof.role === 'coach') {
           const [sts, mine] = await Promise.all([fetchStudents(userId), fetchCoachWorkouts(userId)])
           if (!alive) return
@@ -142,7 +183,8 @@ export default function App() {
     setUserId(null); setProfile(null); setStudents([]); setMyCoach(null); setTab('inicio')
     setDemo(false); localStorage.removeItem('ritmo-demo')
     setAuthMode('entrar'); setShowAuth(true)
-    setState((st) => ({ ...st, workouts: st.workouts.filter((w) => w.origin !== 'coach') }))
+    setState((st) => ({ ...st, workouts: st.workouts.filter((w) => w.origin !== 'coach'),
+      person: emptyPerson(), measurements: [] }))
     setToast('Você saiu da conta.')
   }
 
@@ -187,6 +229,7 @@ export default function App() {
     ...(isCoach ? [{ id: 'alunos' as Tab, label: 'Alunos', icon: '👥' }] : []),
     ...(profile?.isAdmin ? [{ id: 'admin' as Tab, label: 'Admin', icon: '🛡️' }] : []),
     TABS[5],
+    { id: 'perfil' as Tab, label: 'Perfil', icon: '👤' },
   ]
 
   if (supabaseEnabled && !profile && (showAuth || (!demo && !userId))) {
@@ -275,6 +318,9 @@ export default function App() {
                 assignments={coachAssignments} setAssignments={setCoachAssignments} />}
               {tab === 'admin' && profile?.isAdmin && userId &&
                 <Admin myId={userId} toast={setToast} />}
+              {tab === 'perfil' && <ProfileScreen state={state} setState={setState}
+                profile={profile} userId={userId} toast={setToast}
+                onProfileName={(name) => setProfile((pr) => pr ? { ...pr, name } : pr)} />}
               {tab === 'ajustes' && <Settings state={state} setState={setState} toast={setToast}
                 profile={profile} myCoach={myCoach} demo={demo}
                 signOut={handleSignOut}
@@ -333,7 +379,9 @@ function Admin({ myId, toast }: { myId: string; toast: (t: string) => void }) {
       <h2>Usuários ({data.users.length})</h2>
       {data.users.map((u) => <div className="line" key={u.id}>
         <div className="row between gap wrap">
-          <div>
+          <div className="row gap">
+            <Avatar person={u.person} size={40} />
+            <div>
             <b>{u.name}</b>{u.id === myId ? ' (você)' : ''}{' '}
             <span className="badge">{u.role === 'coach' ? 'Coach' : 'Aluno'}</span>{' '}
             {u.isAdmin && <span className="badge coach">Admin</span>}
@@ -341,6 +389,8 @@ function Admin({ myId, toast }: { myId: string; toast: (t: string) => void }) {
               Desde {fmtDate(u.createdAt.slice(0, 10))}
               {u.role === 'coach' && <> · código <b className="code-inline">{u.inviteCode ?? '—'}</b>
                 {' '}· {u.students} aluno(s) vinculado(s)</>}
+              {personLine(u.person) && <> · {personLine(u.person)}</>}
+            </div>
             </div>
           </div>
         </div>
@@ -422,6 +472,11 @@ function ensureExercises(local: Exercise[], workouts: Workout[]): Exercise[] {
         .replace(/^./, (c) => c.toUpperCase()),
     }))
   return missing.length ? [...local, ...missing] : local
+}
+function mergeMeasurements(local: Measurement[], remote: Measurement[]): Measurement[] {
+  const ids = new Set(remote.map((m) => m.id))
+  return [...remote, ...local.filter((m) => !ids.has(m.id))]
+    .sort((a, b) => b.date.localeCompare(a.date))
 }
 function mergeSessions(local: Session[], remote: Session[]): Session[] {
   const key = (x: Session) => `${x.date}|${x.workoutName}|${x.effortDone}|${x.sets.length}`
@@ -675,7 +730,9 @@ function Students({ profile, coachId, students, setStudents, toast, create, go, 
         const soon = mine.filter((a) => daysToExpire(a.blockEnd) <= 7)
         return (
           <button className="card pick" key={st.id} onClick={() => setOpenStudent(st)}>
-            <b>{st.name}{soon.length ? ' ⏰' : ''}</b>
+            <span className="row gap"><Avatar person={st.person} size={40} />
+              <b>{st.name}{soon.length ? ' ⏰' : ''}</b></span>
+            {personLine(st.person) && <span className="muted small">{personLine(st.person)}</span>}
             <span className="muted">{last
               ? `Último treino: ${fmtDate(last.date)} · ${last.workoutName}` +
                 (last.effortDone != null ? ` · esforço ${last.effortDone}/10` : '')
@@ -711,15 +768,21 @@ function StudentDetail({ student, coachId, state, assignments, renew, edit, send
 }) {
   const [sessions, setSessions] = useState<StudentSessionFull[]>([])
   const [comments, setComments] = useState<CommentMsg[]>([])
+  const [person, setPerson] = useState<PersonProfile | null>(student.person ?? null)
+  const [measures, setMeasures] = useState<Measurement[]>([])
   const [loading, setLoading] = useState(true)
   useEffect(() => {
     let alive = true
     void (async () => {
       try {
-        const [sess, comms] = await Promise.all([
-          fetchStudentSessionsFull(student.id), fetchComments(coachId, student.id)])
+        const [sess, comms, per, meas] = await Promise.all([
+          fetchStudentSessionsFull(student.id), fetchComments(coachId, student.id),
+          fetchPersonOf(student.id).catch(() => null),
+          fetchMeasurements(student.id).catch(() => [] as Measurement[])])
         if (!alive) return
         setSessions(sess); setComments(comms)
+        if (per) setPerson(per)
+        setMeasures(meas)
         const unreadIds = comms.filter((c) => c.authorRole === 'aluno' && !c.readAt).map((c) => c.id)
         if (unreadIds.length) {
           await markCommentsRead(unreadIds).catch(() => {})
@@ -754,6 +817,31 @@ function StudentDetail({ student, coachId, state, assignments, renew, edit, send
       <div className="row between"><h1>{student.name}</h1>
         <button className="ghost" onClick={back}>‹ Alunos</button></div>
       {loading && <p className="muted">Carregando ficha…</p>}
+      <div className="card">
+        <div className="row gap">
+          <Avatar person={person} size={64} />
+          <div><b>{student.name}</b>
+            <div className="muted">{personLine(person) ?? 'Perfil ainda não preenchido pelo aluno.'}</div></div>
+        </div>
+        {measures.length > 0 && <>
+          <h2 style={{ marginTop: 14 }}>📏 Medidas</h2>
+          {measures.slice(0, 3).map((m, i) => {
+            const prev = measures[i + 1]
+            return <div className="line" key={m.id}>
+              <b>{fmtDate(m.date)}</b>
+              <ul className="plain">
+                {MEASURE_FIELDS.filter(([key]) => m.values[key] != null).map(([key, label]) => {
+                  const v = m.values[key]!; const before = prev?.values[key]
+                  const diff = before != null ? v - before : null
+                  return <li key={key}><span>{label}</span>
+                    <b>{fmtNum(v)} cm{diff != null && diff !== 0
+                      ? ` (${diff > 0 ? '+' : ''}${fmtNum(diff)} cm)` : ''}</b></li>
+                })}
+              </ul>
+            </div>
+          })}
+        </>}
+      </div>
 
       <div className="card">
         <h2>Evolução</h2>
@@ -960,15 +1048,17 @@ function Home({ state, week, go, start, create, profile, myCoach, toast, onLinke
             ? `TREINO DO COACH${today.coachName ? ` · ${today.coachName.toUpperCase()}` : ''}`
             : 'TREINO DE HOJE'}</div>
           <h2>{today.name}</h2>
-          <p className="muted">{today.items.length} exercícios · esforço esperado {exp![0]}–{exp![1]} de 10 ({EFFORTS[today.effort].label.toLowerCase()})</p>
+          <p className="muted">{isCond(today) ? 'Só condicionamento' : `${today.items.length} exercícios`} · esforço esperado {exp![0]}–{exp![1]} de 10 ({EFFORTS[today.effort].label.toLowerCase()})</p>
+          <Blocks w={today} only={['warmup']} />
           {blockLine(today) && <p className="muted small">{blockLine(today)}
             {expiryText(today.blockEnd) && <span className="warn"> · {expiryText(today.blockEnd)}</span>}</p>}
-          <ul className="plain">
+          {!isCond(today) && <ul className="plain">
             {today.items.map((it, i) => (
               <li key={i}><span>{state.exercises.find((e) => e.id === it.exerciseId)?.name}</span>
                 <b>{it.sets}×{it.target.replace(' reps', '')}</b></li>
             ))}
-          </ul>
+          </ul>}
+          <Blocks w={today} only={['conditioning', 'accessories']} />
           <button className="primary big" onClick={() => start(today)}>Começar treino de hoje</button>
         </div>
       ) : <div className="card">
@@ -1002,6 +1092,7 @@ function Home({ state, week, go, start, create, profile, myCoach, toast, onLinke
         <button className="card pick" onClick={() => go('alunos')}>
           <b>Área do coach</b>
           <span className="muted">Seu código de convite, seus alunos e quem já treinou</span></button>}
+      <Hub state={state} week={week} go={go} />
       <details className="card">
         <summary>O bloco inteiro (8 semanas)</summary>
         <p className="muted">Você está na semana {week}. O esforço esperado sobe aos poucos nas semanas 1 a 7
@@ -1011,6 +1102,56 @@ function Home({ state, week, go, start, create, profile, myCoach, toast, onLinke
       </details>
     </section>
   )
+}
+
+/* ---------------- Hub pessoal no fim do Início ---------------- */
+function Hub({ state, week, go }: { state: AppState; week: number; go: (t: Tab) => void }) {
+  const person = state.person
+  const bmi = bmiOf(person.weightKg, person.heightCm)
+  const measures = [...state.measurements].sort((a, b) => b.date.localeCompare(a.date))
+  const last = measures[0]; const prev = measures[1]
+  let biggest: string | null = null
+  if (last && prev) {
+    let best = 0
+    for (const [key, label] of MEASURE_FIELDS) {
+      const a = last.values[key]; const b = prev.values[key]
+      if (a != null && b != null && Math.abs(a - b) > Math.abs(best)) {
+        best = a - b; biggest = `${label} ${best > 0 ? '+' : ''}${fmtNum(best)} cm`
+      }
+    }
+  }
+  const weekSessions = state.sessions.filter((x) => x.week === week)
+  const avgDone = weekSessions.length
+    ? weekSessions.reduce((a, x) => a + x.effortDone, 0) / weekSessions.length : null
+  const expAvg = weekSessions.length
+    ? weekSessions[0].effortExpected : null
+  const prs = prMap(state)
+  const latestPr = Object.entries(prs).sort((a, b) => b[1].date.localeCompare(a[1].date))[0]
+  return <>
+    <h2>Seu hub</h2>
+    <div className="grid2">
+      <button className="card pick" onClick={() => go('perfil')}>
+        <b>{person.weightKg ? `${fmtNum(person.weightKg)} kg` : 'Peso e IMC'}</b>
+        <span className="muted">{bmi
+          ? `IMC ${fmtNum(bmi.value)} · ${bmi.label}`
+          : 'Preencha peso e altura no Perfil'}</span></button>
+      <button className="card pick" onClick={() => go('perfil')}>
+        <b>Medidas</b>
+        <span className="muted">{last
+          ? `Última avaliação ${fmtDate(last.date)}${biggest ? ` · maior variação: ${biggest}` : ''}`
+          : 'Registre sua primeira avaliação'}</span></button>
+      <button className="card pick" onClick={() => go('evolucao')}>
+        <b>Evolução</b>
+        <span className="muted">{avgDone != null && expAvg
+          ? `Esforço da semana ${fmtNum(avgDone)} de 10 (esperado ${expAvg[0]}–${expAvg[1]})`
+          : 'Registre um treino para ver seu esforço'}</span></button>
+      <button className="card pick" onClick={() => go('prs')}>
+        <b>{latestPr ? prText(state, latestPr[0]) : 'PRs'}</b>
+        <span className="muted">{latestPr
+          ? `PR mais recente: ${state.exercises.find((e) => e.id === latestPr[0])?.name ?? ''}`
+          : 'Suas maiores marcas aparecem aqui'}</span></button>
+    </div>
+  </>
 }
 
 /* ---------------- Treinos ---------------- */
@@ -1042,22 +1183,25 @@ function Workouts({ state, start, create, remove, isCoach, profile, myCoach, edi
           <div className="row between"><h2>{w.name}</h2>
             <span className="row gap">
               {w.origin === 'coach' && <span className="badge coach">Do seu coach{w.coachName ? ` · ${w.coachName}` : ''}</span>}
+              {isCond(w) && <span className="badge">Só condicionamento</span>}
               <span className="badge">{EFFORTS[w.effort].label}</span>
             </span></div>
           {blockLine(w) && <p className="muted small">{blockLine(w)}
             {expiryText(w.blockEnd) && <span className="warn"> · {expiryText(w.blockEnd)} — fale com seu coach</span>}</p>}
-          <ul className="plain">
+          <Blocks w={w} only={['warmup']} />
+          {!isCond(w) && <ul className="plain">
             {w.items.map((it, i) => (
               <li key={i}><span>{state.exercises.find((e) => e.id === it.exerciseId)?.name ?? it.exerciseId}</span>
                 <b>{it.sets}×{it.target.replace(' reps', '')}</b></li>
             ))}
-          </ul>
+          </ul>}
+          <Blocks w={w} only={['conditioning', 'accessories']} />
           <div className="row gap wrap">
             <button className="primary grow" onClick={() => start(w)}>Começar</button>
-            {isCoach && w.origin !== 'coach' && <>
-              <button className="ghost" onClick={() => send(w)}>Enviar p/ alunos</button>
-              <button className="ghost" onClick={() => edit(w)}>Editar</button>
-            </>}
+            {isCoach && w.origin !== 'coach' &&
+              <button className="ghost" onClick={() => send(w)}>Enviar p/ alunos</button>}
+            {w.origin !== 'coach' &&
+              <button className="ghost" onClick={() => edit(w)}>Editar</button>}
             {w.origin !== 'coach' &&
               <button className="ghost danger" onClick={() => confirm(`Excluir o treino "${w.name}"?`) && remove(w.id)}>Excluir</button>}
           </div>
@@ -1119,53 +1263,135 @@ function Exercises({ state, add }: { state: AppState; add: (e: Exercise) => void
 }
 
 /* ---------------- Criação guiada de treino ---------------- */
+const BLOCK_EXAMPLES = {
+  warmup: 'Ex.: 3 rounds de sprawl, depois saltos grupados e mobilidade de quadril.',
+  conditioning: 'Ex.: EMOM 20 min — min 1: 12 cal remo, min 2: 12 cal bike, min 3: 200m corrida, min 4: descanso. Ou 4 rounds de 15 cal ski + 15 burpee, descansando 2 min entre rounds.',
+  accessories: 'Ex.: 3 sets de 10 strict toes-to-bar, 10 step down, 10 reverse GHD e máximo de flexões. Descanso de 60 a 90s no fim.',
+}
 function CreateWorkout({ state, onCancel, onSave, initial }: {
   state: AppState; onCancel: () => void; onSave: (w: Workout, newEx: Exercise[]) => void
   initial?: Workout
 }) {
-  const [step, setStep] = useState(initial ? 1 : 0)
+  const [kind, setKind] = useState<WorkoutKind>(initial?.kind ?? 'forca')
+  const [step, setStep] = useState(0)
   const [name, setName] = useState(initial?.name ?? '')
   const [items, setItems] = useState<WorkoutExercise[]>(initial?.items.map((i) => ({ ...i })) ?? [])
   const [effort, setEffort] = useState<EffortLevel>(initial?.effort ?? 'moderado')
+  const [warmup, setWarmup] = useState(initial?.warmup ?? '')
+  const [conditioning, setConditioning] = useState(initial?.conditioning ?? '')
+  const [accessories, setAccessories] = useState(initial?.accessories ?? '')
+  const [warmWarn, setWarmWarn] = useState(false)
   const [q, setQ] = useState(''); const [newEx, setNewEx] = useState<Exercise[]>([])
   const allEx = [...state.exercises, ...newEx]
   const exName = (id: string) => allEx.find((e) => e.id === id)?.name ?? id
+  const cond = kind === 'condicionamento'
+  // Passos: Tipo, Nome, (Exercícios, Séries | Blocos), Esforço, Complementos?, Revisar
+  const steps = cond
+    ? ['Tipo', 'Nome', 'Blocos', 'Esforço', 'Revisar']
+    : ['Tipo', 'Nome', 'Exercícios', 'Séries', 'Esforço', 'Complementos', 'Revisar']
+  const lastStep = steps.length - 1
+  const blocksStep = cond ? 2 : 5
 
-  const pick = (items0: WorkoutExercise[], name0: string, effort0: EffortLevel) => {
-    setItems(items0.map((i) => ({ ...i }))); setName(name0); setEffort(effort0); setStep(1)
+  const pick = (items0: WorkoutExercise[], name0: string, effort0: EffortLevel, src?: Workout) => {
+    setItems(items0.map((i) => ({ ...i }))); setName(name0); setEffort(effort0)
+    if (src) {
+      setKind(src.kind ?? 'forca'); setWarmup(src.warmup ?? '')
+      setConditioning(src.conditioning ?? ''); setAccessories(src.accessories ?? '')
+    }
+    setStep(1)
   }
   const toggle = (ex: Exercise) => setItems((its) => its.some((i) => i.exerciseId === ex.id)
     ? its.filter((i) => i.exerciseId !== ex.id)
     : [...its, { exerciseId: ex.id, sets: 3, target: ex.unit === 's' ? '30 s' : ex.unit === 'm' ? '40 m' : ex.unit === 'cal' ? '12 cal' : '10 reps', restSec: 60 }])
+  const draft = (): Workout => ({
+    id: uid(), name: name.trim(), effort, kind,
+    items: cond ? [] : items,
+    warmup: warmup.trim() || undefined,
+    conditioning: conditioning.trim() || undefined,
+    accessories: accessories.trim() || undefined,
+  })
+  /** Aquecimento "obrigatório com jeitinho": avisa, mas deixa continuar. */
+  const leaveBlocks = () => {
+    if (!warmup.trim() && !warmWarn) { setWarmWarn(true); return }
+    setStep(blocksStep + 1)
+  }
+
+  const blocksForm = <>
+    <p className="muted">Texto livre de orientação, sem registro de carga nem evolução.
+      Preencha só o que for usar; bloco vazio não aparece para o aluno.</p>
+    <label className="field">🔥 Aquecimento
+      <textarea rows={3} placeholder={BLOCK_EXAMPLES.warmup} value={warmup}
+        onChange={(e) => { setWarmup(e.target.value); setWarmWarn(false) }} /></label>
+    {warmWarn && <div className="card alert">
+      <b>Faltou o aquecimento</b>
+      <p className="muted">Aquecimento prepara o corpo e evita lesão. Vale escrever
+        nem que seja uma direção rápida para o aluno.</p>
+      <div className="row gap wrap">
+        <button className="primary" onClick={() => setWarmWarn(false)}>Preencher aquecimento</button>
+        <button className="ghost" onClick={() => { setWarmWarn(false); setStep(blocksStep + 1) }}>
+          Continuar sem aquecimento</button>
+      </div>
+    </div>}
+    <label className="field">🫀 Condicionamento
+      <textarea rows={4} placeholder={BLOCK_EXAMPLES.conditioning} value={conditioning}
+        onChange={(e) => setConditioning(e.target.value)} /></label>
+    <label className="field">🧩 Acessórios
+      <textarea rows={4} placeholder={BLOCK_EXAMPLES.accessories} value={accessories}
+        onChange={(e) => setAccessories(e.target.value)} /></label>
+  </>
 
   return (
     <section>
       <div className="row between"><h1>{initial ? 'Editar treino' : 'Novo treino'}</h1>
         <button className="ghost" onClick={onCancel}>Cancelar</button></div>
-      <div className="steps">{['Começo', 'Nome', 'Exercícios', 'Séries', 'Esforço', 'Revisar'].map((s, i) => (
+      <div className="steps">{steps.map((s, i) => (
         <span key={s} className={i === step ? 'step on' : 'step'}>{s}</span>))}</div>
 
       {step === 0 && <>
-        <p className="muted">Escolha um modelo pronto, copie um treino seu ou monte do zero.</p>
-        {TEMPLATES.map((t) => (
-          <button className="card pick" key={t.name} onClick={() => pick(t.items, t.name, t.effort)}>
-            <b>{t.name}</b><span className="muted">{t.desc} · {t.items.length} exercícios</span></button>
+        <h2>Que tipo de treino é esse?</h2>
+        <button className={kind === 'forca' ? 'card pick sel' : 'card pick'}
+          onClick={() => setKind('forca')}>
+          <b>💪 Força</b>
+          <span className="muted">Exercícios com séries, carga e evolução, mais os blocos
+            de aquecimento, condicionamento e acessórios se quiser.</span></button>
+        <button className={kind === 'condicionamento' ? 'card pick sel' : 'card pick'}
+          onClick={() => setKind('condicionamento')}>
+          <b>🫀 Só condicionamento</b>
+          <span className="muted">Sem força no dia: o treino é montado só pelos blocos
+            escritos, sem carga nem evolução.</span></button>
+        {!initial && !cond && <>
+          <p className="muted">Comece por um modelo pronto, copie um treino seu ou monte do zero.</p>
+          {TEMPLATES.map((t) => (
+            <button className="card pick" key={t.name} onClick={() => pick(t.items, t.name, t.effort)}>
+              <b>{t.name}</b><span className="muted">{t.desc} · {t.items.length} exercícios</span></button>
+          ))}
+        </>}
+        {!initial && state.workouts.length > 0 && <h2>Copiar um treino meu</h2>}
+        {!initial && state.workouts.map((w) => (
+          <button className="card pick" key={w.id}
+            onClick={() => pick(w.items, w.name + ' (cópia)', w.effort, w)}>
+            <b>{w.name}</b><span className="muted">{isCond(w)
+              ? 'Só condicionamento' : `${w.items.length} exercícios`}</span></button>
         ))}
-        {state.workouts.length > 0 && <h2>Copiar um treino meu</h2>}
-        {state.workouts.map((w) => (
-          <button className="card pick" key={w.id} onClick={() => pick(w.items, w.name + ' (cópia)', w.effort)}>
-            <b>{w.name}</b><span className="muted">{w.items.length} exercícios</span></button>
-        ))}
-        <button className="primary big" onClick={() => pick([], '', 'moderado')}>Montar do zero</button>
+        <Nav back={onCancel} next={() => setStep(1)}
+          nextLabel={initial ? 'Continuar' : 'Montar do zero'} />
       </>}
 
       {step === 1 && <>
         <h2>Como vai se chamar?</h2>
-        <input className="search" placeholder="Ex.: Peito e tríceps" value={name} onChange={(e) => setName(e.target.value)} />
-        <Nav back={() => initial ? onCancel() : setStep(0)} next={() => setStep(2)} nextLabel="Continuar" disabled={!name.trim()} />
+        <input className="search" placeholder={cond ? 'Ex.: Condicionamento de sexta' : 'Ex.: Peito e tríceps'}
+          value={name} onChange={(e) => setName(e.target.value)} />
+        <Nav back={() => setStep(0)} next={() => setStep(2)} nextLabel="Continuar" disabled={!name.trim()} />
       </>}
 
-      {step === 2 && <>
+      {step === 2 && cond && <>
+        <h2>Monte os blocos do treino</h2>
+        {blocksForm}
+        <Nav back={() => setStep(1)} next={leaveBlocks} nextLabel="Continuar"
+          disabled={!warmup.trim() && !conditioning.trim() && !accessories.trim()} />
+      </>}
+
+      {step === 2 && !cond && <>
         <h2>Quais exercícios?</h2>
         <input className="search" placeholder="Buscar ou criar exercício…" value={q} onChange={(e) => setQ(e.target.value)} />
         {q.trim() && !allEx.some((e) => norm(e.name) === norm(q)) && (
@@ -1184,7 +1410,7 @@ function CreateWorkout({ state, onCancel, onSave, initial }: {
         <Nav back={() => setStep(1)} next={() => setStep(3)} nextLabel={`Continuar (${items.length})`} disabled={!items.length} />
       </>}
 
-      {step === 3 && <>
+      {step === 3 && !cond && <>
         <h2>Séries, repetições e descanso</h2>
         {items.map((it, idx) => (
           <div className="card" key={it.exerciseId}>
@@ -1203,27 +1429,40 @@ function CreateWorkout({ state, onCancel, onSave, initial }: {
         <Nav back={() => setStep(2)} next={() => setStep(4)} nextLabel="Continuar" />
       </>}
 
-      {step === 4 && <>
+      {step === (cond ? 3 : 4) && <>
         <h2>Quão puxado esse treino deve ser?</h2>
         <p className="muted">É o esforço esperado. O Ritmo ajusta a faixa ao longo das 8 semanas do bloco
-          e compara com o esforço que você registrar.</p>
+          e compara com o esforço que a pessoa registrar.</p>
         {(Object.keys(EFFORTS) as EffortLevel[]).map((k) => (
           <button key={k} className={effort === k ? 'card pick sel' : 'card pick'} onClick={() => setEffort(k)}>
             <b>{EFFORTS[k].label}</b><span className="muted">{EFFORTS[k].desc}</span></button>
         ))}
-        <Nav back={() => setStep(3)} next={() => setStep(5)} nextLabel="Revisar" />
+        <Nav back={() => setStep(cond ? 2 : 3)} next={() => setStep(cond ? 4 : 5)}
+          nextLabel={cond ? 'Revisar' : 'Complementos'} />
       </>}
 
-      {step === 5 && <>
+      {step === 5 && !cond && <>
+        <h2>Complementos do treino</h2>
+        {blocksForm}
+        <Nav back={() => setStep(4)} next={leaveBlocks} nextLabel="Revisar" />
+      </>}
+
+      {step === lastStep && <>
         <h2>Tudo certo?</h2>
         <div className="card">
-          <div className="row between"><b>{name}</b><span className="badge">{EFFORTS[effort].label}</span></div>
-          <ul className="plain">{items.map((it) => (
+          <div className="row between"><b>{name}</b>
+            <span className="row gap">
+              {cond && <span className="badge">Só condicionamento</span>}
+              <span className="badge">{EFFORTS[effort].label}</span>
+            </span></div>
+          <Blocks w={draft()} only={['warmup']} />
+          {!cond && <ul className="plain">{items.map((it) => (
             <li key={it.exerciseId}><span>{exName(it.exerciseId)}</span>
-              <b>{it.sets}×{it.target.replace(' reps', '')} · {it.restSec}s</b></li>))}</ul>
+              <b>{it.sets}×{it.target.replace(' reps', '')} · {it.restSec}s</b></li>))}</ul>}
+          <Blocks w={draft()} only={['conditioning', 'accessories']} />
         </div>
-        <Nav back={() => setStep(4)} nextLabel="Salvar treino"
-          next={() => onSave({ id: uid(), name: name.trim(), effort, items }, newEx)} />
+        <Nav back={() => setStep(lastStep - 1)} nextLabel="Salvar treino"
+          next={() => onSave(draft(), newEx)} />
       </>}
     </section>
   )
@@ -1258,6 +1497,7 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
     })
   }))
   const [effortDone, setEffortDone] = useState(Math.round((exp[0] + exp[1]) / 2))
+  const [note, setNote] = useState('')
   const [timer, setTimer] = useState<{ left: number; total: number; next: string; paused: boolean } | null>(null)
   const audio = useRef<AudioContext | null>(null)
 
@@ -1297,7 +1537,10 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
       <div className="row between"><h1>{workout.name}</h1>
         <button className="ghost" onClick={() => confirm('Sair sem salvar este treino?') && onCancel()}>Sair</button></div>
       <p className="muted">Esforço esperado hoje: <b>{exp[0]}–{exp[1]} de 10</b> ({EFFORTS[workout.effort].label.toLowerCase()}).
-        As cargas já vêm preenchidas com a última vez. Toque no número da série ao terminar: o descanso começa sozinho.</p>
+        {isCond(workout)
+          ? ' Siga os blocos abaixo e conclua com o esforço que você fez.'
+          : ' As cargas já vêm preenchidas com a última vez. Toque no número da série ao terminar: o descanso começa sozinho.'}</p>
+      <Blocks w={workout} only={['warmup']} />
 
       {workout.items.map((it) => (
         <div className="card" key={it.exerciseId}>
@@ -1319,6 +1562,7 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
         </div>
       ))}
 
+      <Blocks w={workout} only={['conditioning', 'accessories']} />
       <div className="card">
         <b>Quão puxado foi, de verdade? {effortDone} de 10</b>
         <input type="range" min={1} max={10} value={effortDone} className="range"
@@ -1335,11 +1579,17 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
           placeholder="Ex.: treino rendeu bem, mas o último exercício pesou…"
           onSend={(text) => onNote(text)} />
       </div>
-      <button className="primary big" disabled={!doneCount} onClick={() => onSave({
+      {isCond(workout) && <div className="card">
+        <b>Como foi?</b>
+        <textarea rows={2} placeholder="Observação sobre o condicionamento (opcional)…"
+          value={note} onChange={(e) => setNote(e.target.value)} />
+      </div>}
+      <button className="primary big" disabled={!isCond(workout) && !doneCount} onClick={() => onSave({
         id: uid(), workoutId: workout.id, workoutName: workout.name,
         date: new Date().toISOString().slice(0, 10), week,
-        effortDone, effortExpected: exp, sets,
-      })}>Salvar treino ({doneCount}/{sets.length} séries)</button>
+        effortDone, effortExpected: exp, sets: isCond(workout) ? [] : sets,
+        note: note.trim() || undefined,
+      })}>{isCond(workout) ? 'Concluir treino' : `Salvar treino (${doneCount}/${sets.length} séries)`}</button>
 
       {timer && (
         <div className={timer.left <= 0 ? 'timerbar ring' : 'timerbar'}>
@@ -1540,5 +1790,206 @@ function Settings({ state, setState, toast, profile, myCoach, demo, signOut, ent
         }}>Apagar dados e começar do zero</button>
       </div>
     </section>
+  )
+}
+
+/* ---------------- Perfil: foto, dados, IMC e medidas ---------------- */
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : uid() + uid())
+async function shrinkPhoto(file: File): Promise<string> {
+  const url = URL.createObjectURL(file)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = url
+    })
+    const size = 512
+    const scale = Math.min(1, size / Math.max(img.width, img.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(img.width * scale)
+    canvas.height = Math.round(img.height * scale)
+    canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/jpeg', 0.82)
+  } finally { URL.revokeObjectURL(url) }
+}
+
+function ProfileScreen({ state, setState, profile, userId, toast, onProfileName }: {
+  state: AppState; setState: React.Dispatch<React.SetStateAction<AppState>>
+  profile: Profile | null; userId: string | null; toast: (s: string) => void
+  onProfileName: (name: string) => void
+}) {
+  const person = state.person
+  const [name, setName] = useState(person.name || profile?.name || '')
+  const [birthDate, setBirthDate] = useState(person.birthDate)
+  const [weight, setWeight] = useState(person.weightKg ? String(person.weightKg).replace('.', ',') : '')
+  const [height, setHeight] = useState(person.heightCm ? String(person.heightCm / 100).replace('.', ',') : '')
+  const [photo, setPhoto] = useState(person.photo)
+  const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
+  const age = ageFrom(birthDate)
+  const bmi = bmiOf(parseNum(weight), parseHeightCm(height))
+
+  async function save() {
+    const weightKg = weight.trim() ? parseNum(weight) : null
+    const heightCm = height.trim() ? parseHeightCm(height) : null
+    if (weight.trim() && (!weightKg || weightKg > 500)) {
+      setError('Confira o peso: use um número em kg, ex.: 96,5.'); return
+    }
+    if (height.trim() && !heightCm) {
+      setError('Confira a altura: pode ser 1,90 ou 190.'); return
+    }
+    if (birthDate && ageFrom(birthDate) == null) {
+      setError('Confira a data de nascimento.'); return
+    }
+    setError(''); setBusy(true)
+    const next: PersonProfile = { name: name.trim(), birthDate, weightKg, heightCm, photo }
+    setState((st) => ({ ...st, person: next }))
+    if (next.name) onProfileName(next.name)
+    try {
+      if (userId && profile) await updatePersonProfile(userId, next)
+      toast(userId && profile ? 'Perfil salvo e sincronizado! ✅' : 'Perfil salvo neste aparelho!')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Perfil salvo neste aparelho.')
+    }
+    setBusy(false)
+  }
+
+  return (
+    <section>
+      <h1>Perfil</h1>
+      <div className="card">
+        <div className="row gap">
+          <Avatar person={{ ...person, name, photo }} size={84} />
+          <div>
+            <b>{name.trim() || 'Seu nome'}</b>
+            <div className="muted small">
+              {profile ? (profile.role === 'coach' ? 'Coach' : 'Aluno') : 'Modo demonstração'}
+              {age != null ? ` · ${age} anos` : ''}</div>
+            <div className="row gap wrap" style={{ marginTop: 8 }}>
+              <label className="ghost file-btn">{photo ? 'Trocar foto' : 'Enviar foto'}
+                <input type="file" accept="image/*" hidden onChange={async (e) => {
+                  const f = e.target.files?.[0]; if (!f) return
+                  try { setPhoto(await shrinkPhoto(f)) }
+                  catch { setError('Não consegui ler essa foto. Tente outra.') }
+                }} /></label>
+              {photo && <button className="ghost" onClick={() => setPhoto('')}>Remover</button>}
+            </div>
+          </div>
+        </div>
+        <label className="field" style={{ marginTop: 14 }}>Nome
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Seu nome" /></label>
+        <label className="field">Data de nascimento
+          <input type="date" value={birthDate} max={todayIso()}
+            onChange={(e) => setBirthDate(e.target.value)} /></label>
+        {age != null && <p className="muted small">Idade: <b>{age} anos</b></p>}
+        <div className="row gap wrap">
+          <label className="field">Peso atual (kg)
+            <input inputMode="decimal" placeholder="Ex.: 96,5" value={weight}
+              onChange={(e) => setWeight(e.target.value)} /></label>
+          <label className="field">Altura (m ou cm)
+            <input inputMode="decimal" placeholder="Ex.: 1,90 ou 190" value={height}
+              onChange={(e) => setHeight(e.target.value)} /></label>
+        </div>
+        {bmi && <p>IMC: <b>{fmtNum(bmi.value)}</b> · {bmi.label}
+          <span className="muted small"> (referência: abaixo de 18,5 abaixo do peso;
+            18,5 a 24,9 peso saudável; 25 a 29,9 sobrepeso; 30 ou mais obesidade.
+            É só um número de referência, não um diagnóstico.)</span></p>}
+        {error && <p className="warn">{error}</p>}
+        <button className="primary big" disabled={busy} onClick={() => void save()}>
+          {busy ? 'Salvando…' : 'Salvar perfil'}</button>
+        <p className="muted small">{userId && profile
+          ? 'Foto e dados ficam na sua conta e aparecem em outro aparelho' +
+            (profile.role === 'aluno' ? '; seu coach vinculado consegue ver.' : '.')
+          : 'No modo demonstração, fica só neste aparelho.'}</p>
+      </div>
+      <Measures state={state} setState={setState} userId={profile ? userId : null} toast={toast} />
+    </section>
+  )
+}
+
+function Measures({ state, setState, userId, toast }: {
+  state: AppState; setState: React.Dispatch<React.SetStateAction<AppState>>
+  userId: string | null; toast: (s: string) => void
+}) {
+  const list = [...state.measurements].sort((a, b) => b.date.localeCompare(a.date))
+  const [editing, setEditing] = useState<Measurement | null>(null)
+  const [date, setDate] = useState(todayIso())
+  const [vals, setVals] = useState<Record<string, string>>({})
+  const open = (m?: Measurement) => {
+    setEditing(m ?? { id: newId(), date: todayIso(), values: {} })
+    setDate(m?.date ?? todayIso())
+    setVals(Object.fromEntries(MEASURE_FIELDS.map(([key]) =>
+      [key, m?.values[key] != null ? String(m.values[key]).replace('.', ',') : ''])))
+  }
+  async function save() {
+    if (!editing) return
+    const values: Measurement['values'] = {}
+    for (const [key] of MEASURE_FIELDS) {
+      const n = parseNum(vals[key] ?? '')
+      if (n && n < 400) values[key] = n
+    }
+    if (!Object.keys(values).length) { toast('Preencha pelo menos uma medida em cm.'); return }
+    const m: Measurement = { id: editing.id, date, values }
+    setState((st) => ({ ...st, measurements: [
+      m, ...st.measurements.filter((x) => x.id !== m.id)] }))
+    setEditing(null)
+    if (userId) {
+      try { await saveMeasurementRemote(userId, m); toast('Avaliação salva e sincronizada! ✅') }
+      catch { toast('Avaliação salva neste aparelho.') }
+    } else toast('Avaliação salva neste aparelho!')
+  }
+  async function remove(m: Measurement) {
+    if (!confirm(`Excluir a avaliação de ${fmtDate(m.date)}?`)) return
+    setState((st) => ({ ...st, measurements: st.measurements.filter((x) => x.id !== m.id) }))
+    if (userId) await deleteMeasurementRemote(m.id).catch(() => {})
+    toast('Avaliação excluída.')
+  }
+  return (
+    <div className="card">
+      <div className="row between"><h2>📏 Medidas</h2>
+        {!editing && <button className="primary" onClick={() => open()}>+ Nova avaliação</button>}</div>
+      <p className="muted small">Medidas em centímetros, por data. Cada avaliação compara
+        automaticamente com a anterior.</p>
+      {editing && <div className="note-box">
+        <label className="field">Data da avaliação
+          <input type="date" value={date} max={todayIso()}
+            onChange={(e) => setDate(e.target.value)} /></label>
+        <div className="grid2">
+          {MEASURE_FIELDS.map(([key, label]) => (
+            <label className="field" key={key}>{label} (cm)
+              <input inputMode="decimal" placeholder="—" value={vals[key] ?? ''}
+                onChange={(e) => setVals({ ...vals, [key]: e.target.value })} /></label>))}
+        </div>
+        <div className="row gap">
+          <button className="primary grow" onClick={() => void save()}>Salvar avaliação</button>
+          <button className="ghost" onClick={() => setEditing(null)}>Cancelar</button>
+        </div>
+      </div>}
+      {!list.length && !editing &&
+        <p className="muted">Nenhuma avaliação ainda. Registre a primeira para acompanhar a evolução.</p>}
+      {list.map((m, i) => {
+        const prev = list[i + 1]
+        return (
+          <div className="line" key={m.id}>
+            <div className="row between">
+              <b>{fmtDate(m.date)}</b>
+              <span className="row gap">
+                <button className="ghost" onClick={() => open(m)}>Editar</button>
+                <button className="ghost danger" onClick={() => void remove(m)}>Excluir</button>
+              </span>
+            </div>
+            <ul className="plain">
+              {MEASURE_FIELDS.filter(([key]) => m.values[key] != null).map(([key, label]) => {
+                const v = m.values[key]!; const before = prev?.values[key]
+                const diff = before != null ? v - before : null
+                return <li key={key}><span>{label}</span>
+                  <b>{fmtNum(v)} cm{diff != null && diff !== 0
+                    ? <span className={diff < 0 ? 'diff-down' : 'diff-up'}>
+                        {' '}({before != null ? `${fmtNum(before)} → ${fmtNum(v)}, ` : ''}
+                        {diff > 0 ? '+' : ''}{fmtNum(diff)} cm)</span>
+                    : diff === 0 ? <span className="muted"> (igual)</span> : null}</b></li>
+              })}
+            </ul>
+          </div>
+        )
+      })}
+    </div>
   )
 }

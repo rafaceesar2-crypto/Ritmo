@@ -15,6 +15,10 @@
 --   comments       comentários do coach e observações do aluno.
 --   sessions       treinos registrados (série a série) por cada pessoa.
 --   feedback       opiniões enviadas pela tela de Ajustes.
+--   measurements   avaliações de medidas em cm, por data.
+--   workouts também guarda tipo (forca/condicionamento) e os blocos
+--   Aquecimento/Condicionamento/Acessórios; profiles guarda foto,
+--   nascimento, peso e altura da aba Perfil.
 --
 -- Segurança (RLS): aluno só vê os próprios dados e os treinos enviados
 -- a ele; coach só vê os alunos vinculados a ele, os treinos que criou
@@ -121,6 +125,32 @@ as $$
   );
 $$;
 
+-- O treino foi enviado para mim? / O treino é meu? Estas duas também
+-- são security definer de propósito: se as políticas de workouts e de
+-- assignments consultassem a outra tabela direto, uma chamaria a outra
+-- em círculo ("infinite recursion detected in policy for relation
+-- assignments" ao enviar treino). Quem já rodou a versão anterior pode
+-- rodar só supabase/migracao-recursao.sql.
+create or replace function public.is_workout_assigned_to_me(p_workout uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.assignments
+    where workout_id = p_workout and student_id = auth.uid()
+  );
+$$;
+
+create or replace function public.is_my_workout(p_workout uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.workouts
+    where id = p_workout and coach_id = auth.uid()
+  );
+$$;
+
 -- Vínculo pelo código de convite: o aluno digita o código do coach e
 -- fica vinculado. Roda como definer para o aluno não precisar enxergar
 -- a tabela de perfis inteira. Retorna o nome do coach.
@@ -157,6 +187,10 @@ revoke all on function public.is_my_student(uuid) from public;
 grant execute on function public.is_my_student(uuid) to authenticated;
 revoke all on function public.is_my_coach(uuid) from public;
 grant execute on function public.is_my_coach(uuid) to authenticated;
+revoke all on function public.is_workout_assigned_to_me(uuid) from public;
+grant execute on function public.is_workout_assigned_to_me(uuid) to authenticated;
+revoke all on function public.is_my_workout(uuid) from public;
+grant execute on function public.is_my_workout(uuid) to authenticated;
 
 -- ---------------------------------------------------------------------
 -- RLS
@@ -205,10 +239,7 @@ create policy workouts_coach_all on public.workouts for all to authenticated
 
 drop policy if exists workouts_student_select on public.workouts;
 create policy workouts_student_select on public.workouts for select to authenticated
-  using (exists (
-    select 1 from public.assignments a
-    where a.workout_id = workouts.id and a.student_id = auth.uid()
-  ));
+  using (public.is_workout_assigned_to_me(id));
 
 -- assignments: coach envia/retira treinos dos alunos vinculados a ele;
 -- aluno vê os envios feitos para ele.
@@ -218,8 +249,7 @@ create policy assignments_coach_all on public.assignments for all to authenticat
   with check (
     assigned_by = auth.uid()
     and public.is_my_student(student_id)
-    and exists (select 1 from public.workouts w
-                where w.id = workout_id and w.coach_id = auth.uid())
+    and public.is_my_workout(workout_id)
   );
 
 drop policy if exists assignments_student_select on public.assignments;
@@ -534,6 +564,176 @@ revoke all on function public.admin_remove_user(uuid) from public;
 grant execute on function public.admin_remove_user(uuid) to authenticated;
 revoke all on function public.admin_restore_user(uuid) from public;
 grant execute on function public.admin_restore_user(uuid) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- Permissões de acesso às tabelas (GRANTs)
+-- (quem já tinha rodado as versões anteriores pode rodar só o arquivo
+--  supabase/migracao-permissoes.sql; aqui vai o mesmo conteúdo.)
+--
+-- Sem isto, se o projeto Supabase foi criado com "Grant API access to
+-- new tables automatically" desmarcado, o app recebe "permission
+-- denied for table profiles" ao entrar: o banco nega antes mesmo de
+-- olhar o RLS. Aqui vai só o mínimo que o app usa, para quem está
+-- logado (authenticated); o RLS continua decidindo as linhas. Sem
+-- login (anon) não ganha nada: em modo demonstração o app não acessa
+-- tabela nenhuma. Não há sequences: os ids são uuid.
+-- ---------------------------------------------------------------------
+grant usage on schema public to authenticated;
+
+revoke all on table
+  public.profiles,
+  public.coach_students,
+  public.workouts,
+  public.assignments,
+  public.sessions,
+  public.comments,
+  public.feedback,
+  public.removed_users
+from public, anon, authenticated;
+
+-- profiles: ler/criar/editar o próprio perfil (apagar é só via admin_*).
+grant select, insert, update on public.profiles to authenticated;
+-- coach_students: ver e desfazer vínculos (criar é via link_to_coach).
+grant select, delete on public.coach_students to authenticated;
+-- workouts: coach gerencia os dele; aluno lê os recebidos.
+grant select, insert, update, delete on public.workouts to authenticated;
+-- assignments: enviar/reenviar, renovar bloco e ler envios.
+grant select, insert, update on public.assignments to authenticated;
+-- sessions: registrar treino e ler histórico.
+grant select, insert on public.sessions to authenticated;
+-- comments: ler, escrever e marcar como lido.
+grant select, insert, update on public.comments to authenticated;
+-- feedback: enviar opinião (só logado).
+grant insert on public.feedback to authenticated;
+-- removed_users: admin lê a lista (remover/desfazer é via admin_*).
+grant select on public.removed_users to authenticated;
+
+-- Funções do app (RPC) e auxiliares do RLS: só logado executa.
+revoke all on function public.link_to_coach(text) from public, anon;
+grant execute on function public.link_to_coach(text) to authenticated;
+revoke all on function public.is_my_student(uuid) from public, anon;
+grant execute on function public.is_my_student(uuid) to authenticated;
+revoke all on function public.is_my_coach(uuid) from public, anon;
+grant execute on function public.is_my_coach(uuid) to authenticated;
+revoke all on function public.is_admin() from public, anon;
+grant execute on function public.is_admin() to authenticated;
+revoke all on function public.is_workout_assigned_to_me(uuid) from public, anon;
+grant execute on function public.is_workout_assigned_to_me(uuid) to authenticated;
+revoke all on function public.is_my_workout(uuid) from public, anon;
+grant execute on function public.is_my_workout(uuid) to authenticated;
+revoke all on function public.admin_set_role(uuid, text) from public, anon;
+grant execute on function public.admin_set_role(uuid, text) to authenticated;
+revoke all on function public.admin_set_admin(uuid, boolean) from public, anon;
+grant execute on function public.admin_set_admin(uuid, boolean) to authenticated;
+revoke all on function public.admin_remove_user(uuid) from public, anon;
+grant execute on function public.admin_remove_user(uuid) to authenticated;
+revoke all on function public.admin_restore_user(uuid) from public, anon;
+grant execute on function public.admin_restore_user(uuid) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- Perfil, medidas, blocos complementares e tipo de treino
+-- (quem já tinha rodado as versões anteriores pode rodar só o arquivo
+--  supabase/migracao-perfil-blocos.sql; aqui vai o mesmo conteúdo.
+--  A foto de perfil é guardada como texto base64 reduzido no aparelho,
+--  para não precisar configurar Storage.)
+-- ---------------------------------------------------------------------
+-- 1. Treino: tipo + blocos complementares -----------------------------
+alter table public.workouts
+  add column if not exists kind text not null default 'forca';
+alter table public.workouts
+  add column if not exists warmup text;
+alter table public.workouts
+  add column if not exists conditioning text;
+alter table public.workouts
+  add column if not exists accessories text;
+
+-- Garante só os dois tipos (treinos antigos já nascem 'forca').
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'workouts_kind_check'
+      and conrelid = 'public.workouts'::regclass
+  ) then
+    alter table public.workouts
+      add constraint workouts_kind_check
+      check (kind in ('forca', 'condicionamento'));
+  end if;
+end $$;
+
+-- 2. Perfil da pessoa --------------------------------------------------
+alter table public.profiles
+  add column if not exists birth_date date;
+alter table public.profiles
+  add column if not exists weight_kg numeric;
+alter table public.profiles
+  add column if not exists height_cm numeric;
+alter table public.profiles
+  add column if not exists photo text;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'profiles_person_check'
+      and conrelid = 'public.profiles'::regclass
+  ) then
+    alter table public.profiles
+      add constraint profiles_person_check check (
+        (weight_kg is null or (weight_kg > 0 and weight_kg < 500))
+        and (height_cm is null or (height_cm >= 80 and height_cm <= 260))
+        and (photo is null or char_length(photo) < 600000)
+      );
+  end if;
+end $$;
+
+-- 3. Medidas corporais (avaliações em cm, sem dobras) ------------------
+create table if not exists public.measurements (
+  id            uuid primary key default gen_random_uuid(),
+  user_id       uuid not null references public.profiles (id) on delete cascade,
+  date          date not null default current_date,
+  waist         numeric,
+  hip           numeric,
+  chest         numeric,
+  shoulders     numeric,
+  arm_right     numeric,
+  arm_left      numeric,
+  forearm_right numeric,
+  forearm_left  numeric,
+  thigh_right   numeric,
+  thigh_left    numeric,
+  calf_right    numeric,
+  calf_left     numeric,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+
+create index if not exists idx_measurements_user_date
+  on public.measurements (user_id, date desc);
+
+alter table public.measurements enable row level security;
+
+-- Dono gerencia as próprias avaliações.
+drop policy if exists measurements_own_all on public.measurements;
+create policy measurements_own_all on public.measurements for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Coach vinculado lê as medidas do aluno (ficha do aluno).
+drop policy if exists measurements_coach_select on public.measurements;
+create policy measurements_coach_select on public.measurements for select to authenticated
+  using (public.is_my_student(user_id));
+
+-- Admin lê tudo.
+drop policy if exists measurements_admin_select on public.measurements;
+create policy measurements_admin_select on public.measurements for select to authenticated
+  using (public.is_admin());
+
+-- 4. Permissões (GRANTs), no padrão da migracao-permissoes -------------
+grant usage on schema public to authenticated;
+
+revoke all on table public.measurements from public, anon, authenticated;
+-- measurements: dono cria/edita/exclui as suas; coach/admin leem (RLS decide).
+grant select, insert, update, delete on public.measurements to authenticated;
 
 -- =====================================================================
 -- 6. VIRAR ADMINISTRADOR (faça depois de rodar tudo acima):

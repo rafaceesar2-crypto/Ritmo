@@ -122,6 +122,31 @@ São três contas gratuitas. Faça nesta ordem:
      [`supabase/migracao-admin.sql`](supabase/migracao-admin.sql) do mesmo
      jeito e depois o comando de promoção no fim dela (passo a passo na
      seção de perfis, acima).
+   - **Erro "permission denied for table profiles" ao entrar?** Isso
+     acontece quando o projeto foi criado com a opção **"Grant API
+     access to new tables automatically"** desmarcada: as tabelas
+     nascem sem permissão de acesso para o app, e o banco nega antes
+     mesmo de olhar as regras de segurança (RLS). Rode só a
+     [`supabase/migracao-permissoes.sql`](supabase/migracao-permissoes.sql)
+     no SQL Editor (uma vez; rodar de novo não quebra nada) e tente
+     entrar de novo. Quem rodar o `schema.sql` atual já recebe essas
+     permissões junto e não precisa da migração.
+   - **Atualização de perfil, medidas e blocos (quem já publicou)?**
+     Rode só a
+     [`supabase/migracao-perfil-blocos.sql`](supabase/migracao-perfil-blocos.sql)
+     no SQL Editor **antes** de subir a atualização do app no GitHub
+     (uma vez; rodar de novo não quebra nada). Ela adiciona tipo e
+     blocos aos treinos, foto/nascimento/peso/altura ao perfil e a
+     tabela de medidas. Quem rodar o `schema.sql` atual já recebe tudo
+     junto e não precisa da migração.
+   - **Erro "infinite recursion detected in policy for relation
+     \"assignments\"" ao enviar treino para o aluno?** As regras de
+     segurança (RLS) de treinos e de envios se chamavam em círculo.
+     Rode só a
+     [`supabase/migracao-recursao.sql`](supabase/migracao-recursao.sql)
+     no SQL Editor (uma vez; rodar de novo não quebra nada) e tente
+     enviar de novo. Quem rodar o `schema.sql` atual já recebe a
+     correção junto e não precisa da migração.
 3. Vá em **Settings → API** e copie dois valores: a **Project URL** e a
    chave **anon public**. Você vai usar os dois na Vercel.
 4. (Recomendado para teste) Em **Authentication → Providers → Email**,
@@ -182,7 +207,9 @@ e adicione em **Settings → Domains** no projeto da Vercel.
 ## O que tem no app
 
 - **Início**: treino do dia em destaque (o do coach, quando houver), semana
-  do bloco de 8 semanas, vínculo com o coach para o aluno.
+  do bloco de 8 semanas, vínculo com o coach para o aluno e, no fim da
+  tela, o **hub pessoal**: cartões de peso/IMC, medidas, evolução e PR
+  mais recente.
 - **Treinos**: lista com selo "Do seu coach", começar, criar, editar e
   excluir os próprios; coach envia para alunos daqui também.
 - **Admin** (só administrador): visão geral com contadores, lista de
@@ -190,9 +217,26 @@ e adicione em **Settings → Domains** no projeto da Vercel.
 - **Alunos** (só coach): código de convite, avisos de bloco vencendo com
   renovação, observações dos alunos, lista de alunos e ficha de cada um
   (evolução, PRs, comentários, ajustes).
-- **Criação guiada**: modelo pronto, copiar ou do zero → nome → exercícios
-  → séries/descanso → esforço esperado em linguagem simples → revisar →
-  (coach) escolher alunos.
+- **Criação guiada**: primeiro o **tipo do treino** — **Força** (modelo
+  pronto, copiar ou do zero → nome → exercícios → séries/descanso →
+  esforço esperado → **Complementos** → revisar) ou **Só
+  condicionamento** (nome → blocos escritos → esforço → revisar, sem
+  carga nem evolução; no registro a pessoa conclui com esforço e
+  observação). Editar um treino permite converter o tipo.
+- **Blocos complementares**: cada treino pode ter **Aquecimento**,
+  **Condicionamento** e **Acessórios** em texto livre de orientação
+  (ex.: EMOM, rounds, accessory work), sem registro de evolução. O
+  aquecimento é pedido no fluxo; deixar vazio gera um aviso amigável,
+  com a opção consciente de continuar sem. Bloco vazio não aparece
+  para o aluno; copiar/duplicar e enviar para alunos leva os blocos junto.
+- **Perfil**: aba no fim da barra inferior com foto (reduzida no
+  aparelho e sincronizada na conta), nome, data de nascimento com
+  idade calculada, peso atual, altura (aceita 1,90 ou 190) e **IMC**
+  com a faixa de referência. Inclui **Medidas**: avaliações por data em
+  cm (cintura, quadril, peito, ombros, braços, antebraços, coxas e
+  panturrilhas, sem dobras), com comparação automática com a avaliação
+  anterior. O coach vinculado vê foto, idade, peso, altura, IMC e
+  medidas na ficha do aluno.
 - **Registro série a série**: cargas pré-preenchidas com a última vez,
   timer de descanso automático ao concluir a série (pausar, −15s/+15s,
   pular, vibração e som no fim), esforço realizado comparado ao esperado.
@@ -224,6 +268,17 @@ supabase/
   migracao-admin.sql    só o delta do administrador (marca is_admin,
                         leitura geral, gestão de contas) + comando
                         para promover a sua conta pelo e-mail
+  migracao-permissoes.sql  permissões de acesso às tabelas (GRANTs),
+                        para projeto criado sem "Grant API access
+                        to new tables automatically" (erro
+                        "permission denied for table profiles")
+  migracao-perfil-blocos.sql  perfil (foto, nascimento, peso, altura),
+                        medidas em cm, tipo de treino e blocos
+                        Aquecimento/Condicionamento/Acessórios
+  migracao-recursao.sql  correção da recursão infinita nas regras
+                        de segurança ao enviar treino (erro
+                        "infinite recursion detected in policy
+                        for relation assignments")
 ```
 
 ## Limites conhecidos desta versão
@@ -234,6 +289,10 @@ supabase/
   vivem só no aparelho.
 - O aluno pode ter mais de um coach vinculado; a tela inicial mostra o
   treino mais recente recebido.
+- A foto de perfil é guardada reduzida (JPEG base64, até ~512px) na
+  própria tabela de perfis, para não precisar configurar Storage no
+  Supabase. Funciona bem nesse tamanho; fotos grandes são reduzidas
+  no aparelho antes de enviar.
 - Ainda não há recuperação de senha pela tela do app (dá para redefinir
   pelo painel do Supabase, em Authentication → Users).
 - Remover um usuário na aba Admin apaga o perfil e os dados dele no app,

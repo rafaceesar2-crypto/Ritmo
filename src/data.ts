@@ -3,8 +3,13 @@ export type EffortLevel = 'leve' | 'moderado' | 'puxado' | 'limite'
 
 export interface Exercise { id: string; name: string; group: string; unit: Unit }
 export interface WorkoutExercise { exerciseId: string; sets: number; target: string; restSec: number }
+export type WorkoutKind = 'forca' | 'condicionamento'
 export interface Workout {
   id: string; name: string; effort: EffortLevel; items: WorkoutExercise[]
+  /** Tipo do treino; ausente = força (treinos antigos). */
+  kind?: WorkoutKind
+  /** Blocos complementares em texto livre (orientação, sem evolução). */
+  warmup?: string; conditioning?: string; accessories?: string
   /** Preenchido quando o treino veio do coach (conta logada). */
   origin?: 'coach'; coachName?: string
   /** Id do treino no banco, quando ele existe no Supabase. */
@@ -23,10 +28,56 @@ export interface Session {
   effortDone: number; effortExpected: [number, number]; sets: SetLog[]; note?: string
 }
 export interface Feedback { id: string; date: string; stars: number; text: string }
+export interface PersonProfile {
+  name: string; birthDate: string; weightKg: number | null
+  heightCm: number | null; photo: string
+}
+export const MEASURE_FIELDS = [
+  ['waist', 'Cintura'], ['hip', 'Quadril'], ['chest', 'Peito/tórax'],
+  ['shoulders', 'Ombros'], ['armRight', 'Braço direito'], ['armLeft', 'Braço esquerdo'],
+  ['forearmRight', 'Antebraço direito'], ['forearmLeft', 'Antebraço esquerdo'],
+  ['thighRight', 'Coxa direita'], ['thighLeft', 'Coxa esquerda'],
+  ['calfRight', 'Panturrilha direita'], ['calfLeft', 'Panturrilha esquerda'],
+] as const
+export type MeasureKey = typeof MEASURE_FIELDS[number][0]
+export interface Measurement {
+  id: string; date: string; values: Partial<Record<MeasureKey, number>>
+}
 export interface AppState {
   exercises: Exercise[]; workouts: Workout[]; sessions: Session[]; feedback: Feedback[]; notes: LocalNote[]
   theme: 'claro' | 'escuro' | 'sistema'; blockStart: string; blockName: string
+  person: PersonProfile; measurements: Measurement[]
 }
+export const emptyPerson = (): PersonProfile =>
+  ({ name: '', birthDate: '', weightKg: null, heightCm: null, photo: '' })
+
+export function ageFrom(birthDate: string): number | null {
+  if (!birthDate) return null
+  const b = new Date(birthDate + 'T12:00:00'); if (isNaN(b.getTime())) return null
+  const now = new Date(); let age = now.getFullYear() - b.getFullYear()
+  if (now.getMonth() < b.getMonth() ||
+      (now.getMonth() === b.getMonth() && now.getDate() < b.getDate())) age--
+  return age >= 0 && age < 130 ? age : null
+}
+export function bmiOf(weightKg: number | null, heightCm: number | null) {
+  if (!weightKg || !heightCm || weightKg <= 0 || heightCm <= 0) return null
+  const m = heightCm / 100; const value = weightKg / (m * m)
+  const label = value < 18.5 ? 'abaixo do peso'
+    : value < 25 ? 'peso saudável' : value < 30 ? 'sobrepeso' : 'obesidade'
+  return { value, label }
+}
+/** Aceita "96,5" / "96.5". */
+export const parseNum = (v: string): number | null => {
+  const n = parseFloat(v.replace(',', '.')); return isFinite(n) && n > 0 ? n : null
+}
+/** Altura aceitando 1,90 (m) ou 190 (cm); devolve cm. */
+export const parseHeightCm = (v: string): number | null => {
+  const n = parseNum(v); if (!n) return null
+  const cm = n < 3 ? n * 100 : n
+  return cm >= 80 && cm <= 260 ? Math.round(cm * 10) / 10 : null
+}
+export const fmtNum = (n: number) =>
+  n.toLocaleString('pt-BR', { maximumFractionDigits: 1 })
 
 export const EFFORTS: Record<EffortLevel, { label: string; desc: string; base: [number, number] }> = {
   leve: { label: 'Leve', desc: 'Dá pra conversar durante o treino', base: [4, 6] },
@@ -123,6 +174,7 @@ export function initialState(): AppState {
   return {
     exercises: seedExercises(), workouts: [], sessions: [], feedback: [], notes: [],
     theme: 'sistema', blockStart: new Date().toISOString().slice(0, 10), blockName: 'Meu bloco',
+    person: emptyPerson(), measurements: [],
   }
 }
 

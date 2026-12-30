@@ -1,4 +1,4 @@
-import { blockEndDate, type Session, type Workout } from './data'
+import { blockEndDate, type Measurement, type PersonProfile, type Session, type Workout } from './data'
 import { getClient } from './supabase'
 
 /**
@@ -12,8 +12,10 @@ export interface Profile {
   id: string; name: string; role: Role; inviteCode: string | null
   /** Administrador: marca por cima do perfil (continua coach/aluno). */
   isAdmin: boolean
+  /** Dados da aba Perfil (foto reduzida em base64, nascimento, peso, altura). */
+  person: PersonProfile
 }
-export interface StudentInfo { id: string; name: string; since: string }
+export interface StudentInfo { id: string; name: string; since: string; person?: PersonProfile }
 export interface StudentSession {
   studentId: string; studentName: string; workoutName: string
   date: string; effortDone: number | null
@@ -68,22 +70,91 @@ export function onAuthChange(cb: (userId: string | null) => void) {
   return () => data.subscription.unsubscribe()
 }
 
+const PERSON_COLS = 'birth_date,weight_kg,height_cm,photo'
+export const personFromRow = (r: Record<string, unknown> | null | undefined,
+  name = ''): PersonProfile => ({
+  name, birthDate: (r?.birth_date as string) ?? '',
+  weightKg: r?.weight_kg != null ? Number(r.weight_kg) : null,
+  heightCm: r?.height_cm != null ? Number(r.height_cm) : null,
+  photo: (r?.photo as string) ?? '',
+})
+const profileFromRow = (data: Record<string, unknown>): Profile => ({
+  id: data.id as string, name: data.name as string, role: data.role as Role,
+  inviteCode: (data.invite_code as string) ?? null, isAdmin: !!data.is_admin,
+  person: personFromRow(data, data.name as string),
+})
+
 export async function fetchProfile(userId: string): Promise<Profile | null> {
   const c = client()
-  // is_admin pode ainda não existir se a migração do admin não rodou:
-  // nesse caso lê sem a coluna e trata como não-admin, sem quebrar o login.
-  let { data, error } = await c
-    .from('profiles').select('id,name,role,invite_code,is_admin').eq('id', userId).maybeSingle()
-  if (error && /is_admin/.test(error.message)) {
-    const retry = await c
-      .from('profiles').select('id,name,role,invite_code').eq('id', userId).maybeSingle()
-    data = retry.data ? { ...retry.data, is_admin: false } : null
-    error = retry.error
+  // Colunas novas (is_admin, perfil) podem ainda não existir se as
+  // migrações não rodaram: nesse caso lê o básico e segue sem quebrar.
+  let { data, error } = await c.from('profiles')
+    .select(`id,name,role,invite_code,is_admin,${PERSON_COLS}`)
+    .eq('id', userId).maybeSingle()
+  if (error && /is_admin|birth_date|weight_kg|height_cm|photo/.test(error.message)) {
+    const retry = await c.from('profiles')
+      .select('id,name,role,invite_code').eq('id', userId).maybeSingle()
+    data = retry.data as typeof data; error = retry.error
   }
   if (error) throw new Error(friendly(error.message))
   if (!data) return null
-  return { id: data.id, name: data.name, role: data.role as Role,
-    inviteCode: data.invite_code, isAdmin: !!data.is_admin }
+  return profileFromRow(data as Record<string, unknown>)
+}
+
+/** Salva os dados da aba Perfil na conta (sincroniza entre aparelhos). */
+export async function updatePersonProfile(userId: string, person: PersonProfile) {
+  const { error } = await client().from('profiles').update({
+    name: person.name.trim(), birth_date: person.birthDate || null,
+    weight_kg: person.weightKg, height_cm: person.heightCm,
+    photo: person.photo || null,
+  }).eq('id', userId)
+  if (error) throw new Error(/birth_date|weight_kg|height_cm|photo/.test(error.message)
+    ? 'Para sincronizar o perfil, rode a migração supabase/migracao-perfil-blocos.sql no Supabase.'
+    : friendly(error.message))
+}
+
+/** Perfil (foto, idade, peso, altura) de uma pessoa vinculada/admin. */
+export async function fetchPersonOf(userId: string): Promise<PersonProfile | null> {
+  const { data, error } = await client().from('profiles')
+    .select(`name,${PERSON_COLS}`).eq('id', userId).maybeSingle()
+  if (error || !data) return null
+  return personFromRow(data as Record<string, unknown>, data.name)
+}
+
+/* ---------------- Medidas corporais (avaliações em cm) ---------------- */
+const MEASURE_COLS: Record<string, string> = {
+  waist: 'waist', hip: 'hip', chest: 'chest', shoulders: 'shoulders',
+  armRight: 'arm_right', armLeft: 'arm_left',
+  forearmRight: 'forearm_right', forearmLeft: 'forearm_left',
+  thighRight: 'thigh_right', thighLeft: 'thigh_left',
+  calfRight: 'calf_right', calfLeft: 'calf_left',
+}
+const measureFromRow = (r: Record<string, unknown>): Measurement => ({
+  id: r.id as string, date: r.date as string,
+  values: Object.fromEntries(Object.entries(MEASURE_COLS)
+    .filter(([, col]) => r[col] != null)
+    .map(([key, col]) => [key, Number(r[col])])),
+})
+const measureToRow = (userId: string, m: Measurement) => ({
+  id: m.id, user_id: userId, date: m.date,
+  ...Object.fromEntries(Object.entries(MEASURE_COLS)
+    .map(([key, col]) => [col, m.values[key as keyof typeof m.values] ?? null])),
+})
+
+export async function fetchMeasurements(userId: string): Promise<Measurement[]> {
+  const { data, error } = await client().from('measurements')
+    .select('*').eq('user_id', userId).order('date', { ascending: false })
+  if (error) return [] // migração ainda não rodada: segue só com o aparelho
+  return (data ?? []).map((r) => measureFromRow(r as Record<string, unknown>))
+}
+export async function saveMeasurementRemote(userId: string, m: Measurement) {
+  const { error } = await client().from('measurements')
+    .upsert(measureToRow(userId, m), { onConflict: 'id' })
+  if (error) throw new Error(friendly(error.message))
+}
+export async function deleteMeasurementRemote(id: string) {
+  const { error } = await client().from('measurements').delete().eq('id', id)
+  if (error) throw new Error(friendly(error.message))
 }
 
 /**
@@ -130,7 +201,8 @@ export async function ensureProfile(userId: string, name: string, role: Role): P
       .select('id,name,role,invite_code').single()
     if (!error && data)
       return { id: data.id, name: data.name, role: data.role as Role,
-        inviteCode: data.invite_code, isAdmin: false }
+        inviteCode: data.invite_code, isAdmin: false,
+        person: personFromRow(null, data.name) }
     if (error && !/duplicate|unique/i.test(error.message)) throw new Error(friendly(error.message))
     // código repetido: tenta outro
   }
@@ -167,12 +239,20 @@ export async function fetchStudents(coachId: string): Promise<StudentInfo[]> {
     .select('student_id,created_at').eq('coach_id', coachId).order('created_at')
   if (error) throw new Error(friendly(error.message))
   if (!links?.length) return []
-  const { data: people, error: e2 } = await c.from('profiles')
-    .select('id,name').in('id', links.map((l) => l.student_id))
+  let { data: people, error: e2 } = await c.from('profiles')
+    .select(`id,name,${PERSON_COLS}`).in('id', links.map((l) => l.student_id))
+  if (e2) {
+    const retry = await c.from('profiles').select('id,name')
+      .in('id', links.map((l) => l.student_id))
+    people = retry.data as typeof people; e2 = retry.error
+  }
   if (e2) throw new Error(friendly(e2.message))
-  const nameById = Object.fromEntries((people ?? []).map((p) => [p.id, p.name]))
+  const byId = Object.fromEntries((people ?? []).map((p) => [p.id, p]))
   return links.map((l) => ({
-    id: l.student_id, name: nameById[l.student_id] ?? 'Aluno', since: l.created_at,
+    id: l.student_id, name: byId[l.student_id]?.name ?? 'Aluno', since: l.created_at,
+    person: byId[l.student_id]
+      ? personFromRow(byId[l.student_id] as Record<string, unknown>, byId[l.student_id].name)
+      : undefined,
   }))
 }
 
@@ -188,6 +268,15 @@ export async function fetchMyCoach(studentId: string): Promise<{ id: string; nam
   return coach ? { id: coach.id, name: coach.name } : null
 }
 
+const workoutFromRow = (w: Record<string, unknown>, id: string): Workout => ({
+  id, remoteId: w.id as string, name: w.name as string,
+  effort: w.effort as Workout['effort'], items: w.items as Workout['items'],
+  kind: (w.kind as Workout['kind']) ?? 'forca',
+  warmup: (w.warmup as string) ?? undefined,
+  conditioning: (w.conditioning as string) ?? undefined,
+  accessories: (w.accessories as string) ?? undefined,
+})
+
 /**
  * Coach envia um treino para alunos: grava o treino no banco (ou atualiza
  * o existente) e cria os envios. Retorna o id do treino no banco.
@@ -198,16 +287,26 @@ export async function sendWorkoutToStudents(
 ): Promise<string> {
   const c = client()
   let remoteId = workout.remoteId
+  const payload = { name: workout.name, effort: workout.effort, items: workout.items,
+    kind: workout.kind ?? 'forca', warmup: workout.warmup || null,
+    conditioning: workout.conditioning || null, accessories: workout.accessories || null }
+  const noCols = (m: string) => /kind|warmup|conditioning|accessories/.test(m)
+  const base = { name: payload.name, effort: payload.effort, items: payload.items }
   if (remoteId) {
-    const { error } = await c.from('workouts')
-      .update({ name: workout.name, effort: workout.effort, items: workout.items,
-        updated_at: new Date().toISOString() })
+    let { error } = await c.from('workouts')
+      .update({ ...payload, updated_at: new Date().toISOString() })
       .eq('id', remoteId).eq('coach_id', coachId)
+    if (error && noCols(error.message)) // migração pendente: salva o básico
+      ({ error } = await c.from('workouts')
+        .update({ ...base, updated_at: new Date().toISOString() })
+        .eq('id', remoteId).eq('coach_id', coachId))
     if (error) throw new Error(friendly(error.message))
   } else {
-    const { data, error } = await c.from('workouts')
-      .insert({ coach_id: coachId, name: workout.name, effort: workout.effort, items: workout.items })
-      .select('id').single()
+    let { data, error } = await c.from('workouts')
+      .insert({ coach_id: coachId, ...payload }).select('id').single()
+    if (error && noCols(error.message))
+      ({ data, error } = await c.from('workouts')
+        .insert({ coach_id: coachId, ...base }).select('id').single())
     if (error || !data) throw new Error(friendly(error?.message ?? 'Não consegui salvar o treino.'))
     remoteId = data.id as string
   }
@@ -224,13 +323,17 @@ export async function sendWorkoutToStudents(
 
 /** Treinos que o coach criou no banco (para ele reenviar/editar). */
 export async function fetchCoachWorkouts(coachId: string): Promise<Workout[]> {
-  const { data, error } = await client().from('workouts')
-    .select('id,name,effort,items').eq('coach_id', coachId).order('created_at', { ascending: false })
+  let { data, error } = await client().from('workouts')
+    .select('id,name,effort,items,kind,warmup,conditioning,accessories')
+    .eq('coach_id', coachId).order('created_at', { ascending: false })
+  if (error) {
+    const retry = await client().from('workouts')
+      .select('id,name,effort,items').eq('coach_id', coachId)
+      .order('created_at', { ascending: false })
+    data = retry.data as typeof data; error = retry.error
+  }
   if (error) throw new Error(friendly(error.message))
-  return (data ?? []).map((w) => ({
-    id: `remote-${w.id}`, remoteId: w.id, name: w.name,
-    effort: w.effort as Workout['effort'], items: w.items as Workout['items'],
-  }))
+  return (data ?? []).map((w) => workoutFromRow(w as Record<string, unknown>, `remote-${w.id}`))
 }
 
 /** Treinos que o aluno recebeu do coach, mais recentes primeiro. */
@@ -242,7 +345,8 @@ export async function fetchReceivedWorkouts(studentId: string): Promise<Workout[
   if (error) throw new Error(friendly(error.message))
   if (!sent?.length) return []
   const [{ data: ws, error: e2 }, { data: coaches }] = await Promise.all([
-    c.from('workouts').select('id,name,effort,items').in('id', sent.map((s) => s.workout_id)),
+    c.from('workouts').select('id,name,effort,items,kind,warmup,conditioning,accessories')
+      .in('id', sent.map((s) => s.workout_id)),
     c.from('profiles').select('id,name').in('id', [...new Set(sent.map((s) => s.assigned_by))]),
   ])
   if (e2) throw new Error(friendly(e2.message))
@@ -251,8 +355,7 @@ export async function fetchReceivedWorkouts(studentId: string): Promise<Workout[
   return sent.flatMap((s) => {
     const w = byId[s.workout_id]; if (!w) return []
     return [{
-      id: `coach-${w.id}`, remoteId: w.id, name: w.name,
-      effort: w.effort as Workout['effort'], items: w.items as Workout['items'],
+      ...workoutFromRow(w as Record<string, unknown>, `coach-${w.id}`),
       origin: 'coach' as const, coachName: coachName[s.assigned_by] ?? 'seu coach',
       coachId: s.assigned_by, assignmentId: s.id,
       blockStart: s.block_start ?? undefined, blockEnd: s.block_end ?? undefined,
@@ -411,6 +514,7 @@ export async function fetchStudentSessionsFull(studentId: string): Promise<Stude
 export interface AdminUser {
   id: string; name: string; role: Role; isAdmin: boolean
   inviteCode: string | null; createdAt: string; students: number
+  person?: PersonProfile
 }
 export interface AdminOverview {
   coaches: number; alunos: number; workouts: number
@@ -426,14 +530,21 @@ export async function fetchAdminOverview(): Promise<AdminOverview> {
     if (error) throw new Error(friendly(error.message))
     return n ?? 0
   }
-  const [{ data: people, error }, { data: links }, workouts, sessions, comments,
+  const [{ data: people0, error: error0 }, { data: links }, workouts, sessions, comments,
     { data: removed }] = await Promise.all([
-    c.from('profiles').select('id,name,role,invite_code,is_admin,created_at')
+    c.from('profiles')
+      .select(`id,name,role,invite_code,is_admin,created_at,${PERSON_COLS}`)
       .order('created_at'),
     c.from('coach_students').select('coach_id'),
     count('workouts'), count('sessions'), count('comments'),
     c.from('removed_users').select('user_id'),
   ])
+  let people = people0; let error = error0
+  if (error && /birth_date|weight_kg|height_cm|photo/.test(error.message)) {
+    const retry = await c.from('profiles')
+      .select('id,name,role,invite_code,is_admin,created_at').order('created_at')
+    people = retry.data as typeof people; error = retry.error
+  }
   if (error) throw new Error(friendly(error.message))
   const studentsByCoach: Record<string, number> = {}
   for (const l of links ?? []) studentsByCoach[l.coach_id] = (studentsByCoach[l.coach_id] ?? 0) + 1
@@ -441,6 +552,7 @@ export async function fetchAdminOverview(): Promise<AdminOverview> {
     id: p.id, name: p.name, role: p.role as Role, isAdmin: !!p.is_admin,
     inviteCode: p.invite_code, createdAt: p.created_at,
     students: studentsByCoach[p.id] ?? 0,
+    person: personFromRow(p as Record<string, unknown>, p.name),
   }))
   return {
     coaches: users.filter((u) => u.role === 'coach').length,
