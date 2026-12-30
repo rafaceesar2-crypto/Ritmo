@@ -7,8 +7,10 @@ import {
 import { useAppState } from './store'
 import { pushFeedback, supabaseEnabled } from './supabase'
 import {
-  AssignmentInfo, CommentMsg, Profile, Role, StudentInfo, StudentSession,
-  StudentSessionFull, currentUserId, fetchCoachAssignments, fetchCoachComments,
+  AdminOverview, AdminUser, AssignmentInfo, CommentMsg, Profile, Role,
+  StudentInfo, StudentSession, StudentSessionFull, adminRemoveUser,
+  adminRestoreUser, adminSetAdmin, adminSetRole, currentUserId,
+  fetchAdminOverview, fetchCoachAssignments, fetchCoachComments,
   fetchCoachWorkouts, fetchComments, fetchMyCoach, fetchMySessions,
   fetchProfileOrCreate, fetchReceivedWorkouts, fetchStudentNotes,
   fetchStudentSessions, fetchStudentSessionsFull, fetchStudents, linkToCoach,
@@ -16,7 +18,7 @@ import {
   sendWorkoutToStudents, signIn, signOut, signUp, unlink,
 } from './account'
 
-type Tab = 'inicio' | 'treinos' | 'exercicios' | 'evolucao' | 'prs' | 'ajustes' | 'alunos'
+type Tab = 'inicio' | 'treinos' | 'exercicios' | 'evolucao' | 'prs' | 'ajustes' | 'alunos' | 'admin'
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'inicio', label: 'Início', icon: '⌂' }, { id: 'treinos', label: 'Treinos', icon: '▤' },
   { id: 'exercicios', label: 'Exercícios', icon: '☰' }, { id: 'evolucao', label: 'Evolução', icon: '↗' },
@@ -49,6 +51,14 @@ export default function App() {
   const [profile, setProfile] = useState<Profile | null>(null)
   const [authReady, setAuthReady] = useState(!supabaseEnabled)
   const [demo, setDemo] = useState(() => !supabaseEnabled || localStorage.getItem('ritmo-demo') === '1')
+  // Tela de entrada/cadastro pedida explicitamente (ex.: a partir de Ajustes
+  // no modo demonstração). Sem isto, uma sessão antiga/incompleta (userId
+  // presente, perfil ainda não carregado) fazia o botão "criar conta" não
+  // mostrar tela nenhuma: demo desligava, mas a condição de login exigia
+  // !userId e o app continuava na tela principal.
+  const [showAuth, setShowAuth] = useState(false)
+  const [authMode, setAuthMode] = useState<'entrar' | 'criar'>('entrar')
+  const [authNonce, setAuthNonce] = useState(0)
   const [students, setStudents] = useState<StudentInfo[]>([])
   const [myCoach, setMyCoach] = useState<{ id: string; name: string } | null>(null)
   const [coachComments, setCoachComments] = useState<CommentMsg[]>([])
@@ -76,7 +86,7 @@ export default function App() {
       try {
         const prof = await fetchProfileOrCreate(userId)
         if (!alive || !prof) return
-        setProfile(prof); setDemo(false); localStorage.removeItem('ritmo-demo')
+        setProfile(prof); setDemo(false); setShowAuth(false); localStorage.removeItem('ritmo-demo')
         if (prof.role === 'coach') {
           const [sts, mine] = await Promise.all([fetchStudents(userId), fetchCoachWorkouts(userId)])
           if (!alive) return
@@ -97,7 +107,7 @@ export default function App() {
       } catch { /* sem rede: segue com o que está no aparelho */ }
     })()
     return () => { alive = false }
-  }, [userId])
+  }, [userId, authNonce])
 
   const exById = useMemo(() => Object.fromEntries(state.exercises.map((e) => [e.id, e])), [state.exercises])
 
@@ -129,9 +139,27 @@ export default function App() {
 
   async function handleSignOut() {
     await signOut().catch(() => {})
-    setProfile(null); setStudents([]); setMyCoach(null); setTab('inicio')
+    setUserId(null); setProfile(null); setStudents([]); setMyCoach(null); setTab('inicio')
+    setDemo(false); localStorage.removeItem('ritmo-demo')
+    setAuthMode('entrar'); setShowAuth(true)
     setState((st) => ({ ...st, workouts: st.workouts.filter((w) => w.origin !== 'coach') }))
     setToast('Você saiu da conta.')
+  }
+
+  /**
+   * Sair do modo demonstração para entrar/criar conta. Se houver uma sessão
+   * antiga sem perfil carregado, encerra essa sessão primeiro para a tela de
+   * cadastro abrir limpa. Os treinos/registros demo locais são mantidos no
+   * aparelho e continuam visíveis após o login (mesclados com os da conta).
+   */
+  async function enterAccount(mode: 'entrar' | 'criar') {
+    setAuthMode(mode)
+    localStorage.removeItem('ritmo-demo'); setDemo(false)
+    if (userId && !profile) {
+      await signOut().catch(() => {})
+      setUserId(null)
+    }
+    setShowAuth(true)
   }
 
   /** Observação do aluno: vai direto ao coach; sem vínculo, fica no aparelho. */
@@ -154,19 +182,23 @@ export default function App() {
       : 'Observação guardada neste aparelho.')
   }
 
-  const tabs = isCoach
-    ? [...TABS.slice(0, 5), { id: 'alunos' as Tab, label: 'Alunos', icon: '👥' }, TABS[5]]
-    : TABS
+  const tabs = [
+    ...TABS.slice(0, 5),
+    ...(isCoach ? [{ id: 'alunos' as Tab, label: 'Alunos', icon: '👥' }] : []),
+    ...(profile?.isAdmin ? [{ id: 'admin' as Tab, label: 'Admin', icon: '🛡️' }] : []),
+    TABS[5],
+  ]
 
-  if (supabaseEnabled && !demo && !userId) {
+  if (supabaseEnabled && !profile && (showAuth || (!demo && !userId))) {
     return (
       <div className="app">
         <header className="top"><div className="logo"><img className="logo-img" src="/icons/icon-192.png" alt="" /> Ritmo</div></header>
         <main>
           {!authReady
             ? <div className="card"><p className="muted">Carregando…</p></div>
-            : <LoginScreen toast={setToast}
-                demo={() => { localStorage.setItem('ritmo-demo', '1'); setDemo(true) }} />}
+            : <LoginScreen key={authMode} initialMode={authMode} toast={setToast}
+                onDone={() => setAuthNonce((n) => n + 1)}
+                demo={() => { localStorage.setItem('ritmo-demo', '1'); setDemo(true); setShowAuth(false) }} />}
         </main>
         {toast && <div className="toast">{toast}</div>}
       </div>
@@ -178,7 +210,7 @@ export default function App() {
       <header className="top">
         <div className="logo"><img className="logo-img" src="/icons/icon-192.png" alt="" /> Ritmo</div>
         <div className="muted small">
-          {profile ? <>{profile.name} · <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}</b> · </> : null}
+          {profile ? <>{profile.name} · <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}{profile.isAdmin ? ' · Admin' : ''}</b> · </> : null}
           Semana {week} de 8
         </div>
       </header>
@@ -241,10 +273,12 @@ export default function App() {
                 create={() => setCreating(true)} go={setTab} state={state}
                 edit={setEditing} send={setSending}
                 assignments={coachAssignments} setAssignments={setCoachAssignments} />}
+              {tab === 'admin' && profile?.isAdmin && userId &&
+                <Admin myId={userId} toast={setToast} />}
               {tab === 'ajustes' && <Settings state={state} setState={setState} toast={setToast}
                 profile={profile} myCoach={myCoach} demo={demo}
                 signOut={handleSignOut}
-                enterAccount={() => { localStorage.removeItem('ritmo-demo'); setDemo(false) }} />}
+                enterAccount={(mode) => void enterAccount(mode)} />}
             </>}
       </main>
       {toast && <div className="toast">{toast}</div>}
@@ -260,6 +294,117 @@ export default function App() {
   )
 }
 
+
+
+/* ---------------- Administrador ---------------- */
+function Admin({ myId, toast }: { myId: string; toast: (t: string) => void }) {
+  const [data, setData] = useState<AdminOverview | null>(null)
+  const [error, setError] = useState('')
+  const [confirm, setConfirm] = useState<{ user: AdminUser; action: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const load = async () => {
+    try { setData(await fetchAdminOverview()); setError('') }
+    catch (e) { setError(e instanceof Error ? e.message : 'Não consegui carregar.') }
+  }
+  useEffect(() => { void load() }, [])
+  async function run(fn: () => Promise<void>, ok: string) {
+    setBusy(true); setConfirm(null)
+    try { await fn(); toast(ok); await load() }
+    catch (e) { toast(e instanceof Error ? e.message : 'Não deu certo. Tente de novo.') }
+    setBusy(false)
+  }
+  if (error) return <div className="card alert"><h2>Admin</h2><p>{error}</p>
+    <button className="ghost" onClick={() => void load()}>Tentar de novo</button></div>
+  if (!data) return <div className="card"><p className="muted">Carregando a visão geral…</p></div>
+  const stats: [string, number][] = [
+    ['Coaches', data.coaches], ['Alunos', data.alunos], ['Treinos', data.workouts],
+    ['Sessões registradas', data.sessions], ['Comentários e observações', data.comments],
+  ]
+  return <>
+    <h1>Admin 🛡️</h1>
+    <div className="card">
+      <h2>Visão geral</h2>
+      <div className="grid2">
+        {stats.map(([label, n]) =>
+          <div className="stat" key={label}><b>{n}</b><span className="muted small">{label}</span></div>)}
+      </div>
+    </div>
+    <div className="card">
+      <h2>Usuários ({data.users.length})</h2>
+      {data.users.map((u) => <div className="line" key={u.id}>
+        <div className="row between gap wrap">
+          <div>
+            <b>{u.name}</b>{u.id === myId ? ' (você)' : ''}{' '}
+            <span className="badge">{u.role === 'coach' ? 'Coach' : 'Aluno'}</span>{' '}
+            {u.isAdmin && <span className="badge coach">Admin</span>}
+            <div className="muted small">
+              Desde {fmtDate(u.createdAt.slice(0, 10))}
+              {u.role === 'coach' && <> · código <b className="code-inline">{u.inviteCode ?? '—'}</b>
+                {' '}· {u.students} aluno(s) vinculado(s)</>}
+            </div>
+          </div>
+        </div>
+        <div className="row gap wrap" style={{ marginTop: 8 }}>
+          <button className="ghost" disabled={busy}
+            onClick={() => setConfirm({ user: u, action: 'role' })}>
+            Virar {u.role === 'coach' ? 'aluno' : 'coach'}</button>
+          {u.id !== myId && <button className="ghost" disabled={busy}
+            onClick={() => setConfirm({ user: u, action: 'admin' })}>
+            {u.isAdmin ? 'Tirar admin' : 'Tornar admin'}</button>}
+          {u.id !== myId && <button className="ghost danger" disabled={busy}
+            onClick={() => setConfirm({ user: u, action: 'remove' })}>
+            Remover do app</button>}
+        </div>
+        {confirm?.user.id === u.id && <div className="note-box">
+          <p className="small">
+            {confirm.action === 'role' && <>Mudar <b>{u.name}</b> para{' '}
+              <b>{u.role === 'coach' ? 'aluno' : 'coach'}</b>?
+              {u.role === 'coach' && u.students > 0 &&
+                <> Ele tem {u.students} aluno(s) vinculado(s); os vínculos ficam,
+                mas ele perde a aba Alunos até voltar a ser coach.</>}</>}
+            {confirm.action === 'admin' && (u.isAdmin
+              ? <>Tirar o administrador de <b>{u.name}</b>? Ele volta a ver só os dados dele.</>
+              : <>Tornar <b>{u.name}</b> administrador? Ele passa a ver todos os
+                usuários e dados do Ritmo e a gerenciar contas.</>)}
+            {confirm.action === 'remove' && <>Remover <b>{u.name}</b> do Ritmo?
+              Apaga o perfil e os dados dele no app (vínculos, treinos criados,
+              sessões e comentários) e ele não consegue recriar o perfil ao
+              entrar. Dá para desfazer a remoção aqui embaixo, mas os dados
+              apagados não voltam.</>}
+          </p>
+          <div className="row gap">
+            <button className={confirm.action === 'remove' ? 'ghost danger' : 'primary'}
+              disabled={busy} onClick={() => void run(
+                confirm.action === 'role'
+                  ? () => adminSetRole(u.id, u.role === 'coach' ? 'aluno' : 'coach')
+                  : confirm.action === 'admin'
+                  ? () => adminSetAdmin(u.id, !u.isAdmin)
+                  : () => adminRemoveUser(u.id),
+                confirm.action === 'remove' ? `${u.name} removido do Ritmo.`
+                  : 'Pronto, atualizado!')}>
+              Confirmar</button>
+            <button className="ghost" disabled={busy} onClick={() => setConfirm(null)}>Cancelar</button>
+          </div>
+        </div>}
+      </div>)}
+      {!data.users.length && <p className="muted">Nenhum usuário ainda.</p>}
+    </div>
+    {data.removedIds.length > 0 && <div className="card">
+      <h2>Contas removidas ({data.removedIds.length})</h2>
+      <p className="muted small">Essas contas não conseguem recriar o perfil ao
+        entrar. Desfazer libera a entrada de novo (os dados antigos não voltam).</p>
+      {data.removedIds.map((id) => <div className="line row between gap" key={id}>
+        <span className="muted small">Conta {id.slice(0, 8)}…</span>
+        <button className="ghost" disabled={busy}
+          onClick={() => void run(() => adminRestoreUser(id), 'Remoção desfeita!')}>
+          Desfazer remoção</button>
+      </div>)}
+    </div>}
+    <p className="muted small">Remover do app apaga o perfil e os dados da pessoa
+      no Ritmo. A conta de login em si continua no Supabase; para apagar de
+      vez, use o painel em Authentication → Users.</p>
+  </>
+}
 
 /* ---------------- Contas: mesclar dados do banco com os do aparelho ---------------- */
 function mergeWorkouts(local: Workout[], remote: Workout[]): Workout[] {
@@ -286,8 +431,11 @@ function mergeSessions(local: Session[], remote: Session[]): Session[] {
 }
 
 /* ---------------- Entrar / criar conta ---------------- */
-function LoginScreen({ toast, demo }: { toast: (s: string) => void; demo: () => void }) {
-  const [mode, setMode] = useState<'entrar' | 'criar'>('entrar')
+function LoginScreen({ toast, demo, initialMode, onDone }: {
+  toast: (s: string) => void; demo: () => void
+  initialMode: 'entrar' | 'criar'; onDone: () => void
+}) {
+  const [mode, setMode] = useState<'entrar' | 'criar'>(initialMode)
   const [name, setName] = useState(''); const [email, setEmail] = useState('')
   const [password, setPassword] = useState(''); const [role, setRole] = useState<Role>('aluno')
   const [busy, setBusy] = useState(false); const [error, setError] = useState('')
@@ -301,9 +449,11 @@ function LoginScreen({ toast, demo }: { toast: (s: string) => void; demo: () => 
           ? 'Conta criada! Confirme pelo link no seu e-mail e depois entre.'
           : 'Conta criada. Bem-vindo(a) ao Ritmo!')
         if (r.needsEmailConfirm) setMode('entrar')
+        else onDone()
       } else {
         await signIn(email.trim(), password)
         toast('Bem-vindo(a) de volta!')
+        onDone()
       }
     } catch (e) { setError(e instanceof Error ? e.message : 'Algo deu errado. Tente de novo.') }
     setBusy(false)
@@ -1314,7 +1464,7 @@ function Prs({ state }: { state: AppState }) {
 function Settings({ state, setState, toast, profile, myCoach, demo, signOut, enterAccount }: {
   state: AppState; setState: React.Dispatch<React.SetStateAction<AppState>>; toast: (s: string) => void
   profile: Profile | null; myCoach: { id: string; name: string } | null; demo: boolean
-  signOut: () => Promise<void>; enterAccount: () => void
+  signOut: () => Promise<void>; enterAccount: (mode: 'entrar' | 'criar') => void
 }) {
   const [stars, setStars] = useState(5); const [text, setText] = useState('')
   return (
@@ -1323,7 +1473,8 @@ function Settings({ state, setState, toast, profile, myCoach, demo, signOut, ent
       <div className="card">
         <h2>Sua conta</h2>
         {profile ? <>
-          <p><b>{profile.name}</b> · perfil <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}</b></p>
+          <p><b>{profile.name}</b> · perfil <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}</b>
+            {profile.isAdmin && <> · <b>administrador</b> (aba Admin)</>}</p>
           {profile.role === 'coach' && <p className="muted">Seu código de convite para alunos:
             {' '}<b className="code-inline">{profile.inviteCode}</b> (também está na aba Alunos)</p>}
           {profile.role === 'aluno' && <p className="muted">{myCoach
@@ -1332,8 +1483,13 @@ function Settings({ state, setState, toast, profile, myCoach, demo, signOut, ent
           <button className="ghost" onClick={() => void signOut()}>Sair da conta</button>
         </> : supabaseEnabled ? <>
           <p className="muted">Você está no <b>modo demonstração</b>: tudo fica só neste
-            aparelho, sem coach e sem alunos.</p>
-          <button className="primary" onClick={enterAccount}>Entrar ou criar conta</button>
+            aparelho, sem coach e sem alunos. Ao criar conta ou entrar, o modo
+            demonstração termina e seus treinos e registros deste aparelho
+            continuam visíveis, junto com os da sua conta.</p>
+          <div className="row gap wrap">
+            <button className="primary" onClick={() => enterAccount('criar')}>Criar conta</button>
+            <button className="ghost" onClick={() => enterAccount('entrar')}>Já tenho conta / Entrar</button>
+          </div>
         </> : <>
           <p className="muted">Você está no <b>modo demonstração</b>: tudo fica só neste
             aparelho. As contas de coach e aluno ativam quando o banco de dados

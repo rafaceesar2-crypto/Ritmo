@@ -8,7 +8,31 @@ planilha.
 É um site que se comporta como aplicativo: abre no navegador do celular e
 pode ser adicionado à tela inicial (PWA).
 
-## Dois perfis: coach e aluno
+## Perfis: coach, aluno e administrador
+
+- **Administrador** — é uma marca por cima do perfil normal: a pessoa
+  continua coach ou aluno no dia a dia e ganha a aba **Admin**, com a
+  visão geral (quantos coaches, alunos, treinos, sessões e comentários),
+  a lista de usuários e a gestão de contas: trocar perfil coach/aluno,
+  dar ou tirar o administrador de outra pessoa e remover alguém do app
+  (apaga o perfil e os dados dela no Ritmo e impede recriar o perfil ao
+  entrar; dá para desfazer a remoção, mas os dados apagados não voltam).
+  Ninguém vira administrador pelo cadastro: só pelo SQL abaixo ou por
+  outro administrador. O admin não consegue tirar o próprio
+  administrador nem deixar o Ritmo sem nenhum.
+
+  **Como virar administrador** (depois de rodar o `schema.sql` ou a
+  [`supabase/migracao-admin.sql`](supabase/migracao-admin.sql)):
+  1. Crie sua conta no Ritmo normalmente (coach, se for o seu caso).
+  2. No Supabase, **SQL Editor → + New**, cole o comando que está
+     comentado no fim da migração, trocando `SEU-EMAIL-AQUI` pelo e-mail
+     da sua conta e tirando os `--` do começo das linhas. Clique em
+     **Run** (tem que atualizar 1 linha).
+  3. Saia e entre de novo no Ritmo: a aba **Admin** aparece.
+
+  Limite: remover do app não apaga a conta de login no Supabase (isso é
+  no painel, em **Authentication → Users**); a pessoa removida só não
+  consegue mais usar o Ritmo.
 
 Com o banco conectado (Supabase, passo a passo abaixo), o Ritmo ganha contas:
 
@@ -94,6 +118,10 @@ São três contas gratuitas. Faça nesta ordem:
      SQL Editor e clique em **Run** (uma vez; rodar de novo não quebra
      nada). Ele adiciona as datas do bloco aos envios e a tabela de
      comentários/observações.
+   - **Já rodou tudo e quer o administrador?** Rode só a
+     [`supabase/migracao-admin.sql`](supabase/migracao-admin.sql) do mesmo
+     jeito e depois o comando de promoção no fim dela (passo a passo na
+     seção de perfis, acima).
 3. Vá em **Settings → API** e copie dois valores: a **Project URL** e a
    chave **anon public**. Você vai usar os dois na Vercel.
 4. (Recomendado para teste) Em **Authentication → Providers → Email**,
@@ -157,6 +185,8 @@ e adicione em **Settings → Domains** no projeto da Vercel.
   do bloco de 8 semanas, vínculo com o coach para o aluno.
 - **Treinos**: lista com selo "Do seu coach", começar, criar, editar e
   excluir os próprios; coach envia para alunos daqui também.
+- **Admin** (só administrador): visão geral com contadores, lista de
+  usuários e gestão de contas (perfil, administrador, remoção).
 - **Alunos** (só coach): código de convite, avisos de bloco vencendo com
   renovação, observações dos alunos, lista de alunos e ficha de cada um
   (evolução, PRs, comentários, ajustes).
@@ -191,6 +221,9 @@ supabase/
   schema.sql            tabelas, vínculo por código e permissões (RLS)
   migracao-ajustes.sql  só o delta (bloco de 8 semanas + comentários),
                         para quem já rodou o schema.sql antes
+  migracao-admin.sql    só o delta do administrador (marca is_admin,
+                        leitura geral, gestão de contas) + comando
+                        para promover a sua conta pelo e-mail
 ```
 
 ## Limites conhecidos desta versão
@@ -203,3 +236,7 @@ supabase/
   treino mais recente recebido.
 - Ainda não há recuperação de senha pela tela do app (dá para redefinir
   pelo painel do Supabase, em Authentication → Users).
+- Remover um usuário na aba Admin apaga o perfil e os dados dele no app,
+  mas a conta de login continua no Supabase; apagar de vez é no painel,
+  em Authentication → Users. A lista de usuários não mostra e-mails
+  (eles ficam só no sistema de login).

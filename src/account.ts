@@ -8,7 +8,11 @@ import { getClient } from './supabase'
  */
 
 export type Role = 'coach' | 'aluno'
-export interface Profile { id: string; name: string; role: Role; inviteCode: string | null }
+export interface Profile {
+  id: string; name: string; role: Role; inviteCode: string | null
+  /** Administrador: marca por cima do perfil (continua coach/aluno). */
+  isAdmin: boolean
+}
 export interface StudentInfo { id: string; name: string; since: string }
 export interface StudentSession {
   studentId: string; studentName: string; workoutName: string
@@ -65,11 +69,21 @@ export function onAuthChange(cb: (userId: string | null) => void) {
 }
 
 export async function fetchProfile(userId: string): Promise<Profile | null> {
-  const { data, error } = await client()
-    .from('profiles').select('id,name,role,invite_code').eq('id', userId).maybeSingle()
+  const c = client()
+  // is_admin pode ainda não existir se a migração do admin não rodou:
+  // nesse caso lê sem a coluna e trata como não-admin, sem quebrar o login.
+  let { data, error } = await c
+    .from('profiles').select('id,name,role,invite_code,is_admin').eq('id', userId).maybeSingle()
+  if (error && /is_admin/.test(error.message)) {
+    const retry = await c
+      .from('profiles').select('id,name,role,invite_code').eq('id', userId).maybeSingle()
+    data = retry.data ? { ...retry.data, is_admin: false } : null
+    error = retry.error
+  }
   if (error) throw new Error(friendly(error.message))
   if (!data) return null
-  return { id: data.id, name: data.name, role: data.role as Role, inviteCode: data.invite_code }
+  return { id: data.id, name: data.name, role: data.role as Role,
+    inviteCode: data.invite_code, isAdmin: !!data.is_admin }
 }
 
 /**
@@ -115,7 +129,8 @@ export async function ensureProfile(userId: string, name: string, role: Role): P
       .insert({ id: userId, name, role, invite_code: invite })
       .select('id,name,role,invite_code').single()
     if (!error && data)
-      return { id: data.id, name: data.name, role: data.role as Role, inviteCode: data.invite_code }
+      return { id: data.id, name: data.name, role: data.role as Role,
+        inviteCode: data.invite_code, isAdmin: false }
     if (error && !/duplicate|unique/i.test(error.message)) throw new Error(friendly(error.message))
     // código repetido: tenta outro
   }
@@ -390,3 +405,60 @@ export async function fetchStudentSessionsFull(studentId: string): Promise<Stude
     sets: r.sets as Session['sets'],
   }))
 }
+
+/* ---------------- Administrador (aba Admin) ---------------- */
+
+export interface AdminUser {
+  id: string; name: string; role: Role; isAdmin: boolean
+  inviteCode: string | null; createdAt: string; students: number
+}
+export interface AdminOverview {
+  coaches: number; alunos: number; workouts: number
+  sessions: number; comments: number; users: AdminUser[]; removedIds: string[]
+}
+
+/** Visão geral do admin: contadores, usuários e contas removidas. */
+export async function fetchAdminOverview(): Promise<AdminOverview> {
+  const c = client()
+  const count = async (table: string) => {
+    const { count: n, error } = await c.from(table)
+      .select('*', { count: 'exact', head: true })
+    if (error) throw new Error(friendly(error.message))
+    return n ?? 0
+  }
+  const [{ data: people, error }, { data: links }, workouts, sessions, comments,
+    { data: removed }] = await Promise.all([
+    c.from('profiles').select('id,name,role,invite_code,is_admin,created_at')
+      .order('created_at'),
+    c.from('coach_students').select('coach_id'),
+    count('workouts'), count('sessions'), count('comments'),
+    c.from('removed_users').select('user_id'),
+  ])
+  if (error) throw new Error(friendly(error.message))
+  const studentsByCoach: Record<string, number> = {}
+  for (const l of links ?? []) studentsByCoach[l.coach_id] = (studentsByCoach[l.coach_id] ?? 0) + 1
+  const users: AdminUser[] = (people ?? []).map((p) => ({
+    id: p.id, name: p.name, role: p.role as Role, isAdmin: !!p.is_admin,
+    inviteCode: p.invite_code, createdAt: p.created_at,
+    students: studentsByCoach[p.id] ?? 0,
+  }))
+  return {
+    coaches: users.filter((u) => u.role === 'coach').length,
+    alunos: users.filter((u) => u.role === 'aluno').length,
+    workouts, sessions, comments, users,
+    removedIds: (removed ?? []).map((r) => r.user_id),
+  }
+}
+
+async function adminRpc(fn: string, args: Record<string, unknown>) {
+  const { error } = await client().rpc(fn, args)
+  if (error) throw new Error(friendly(error.message))
+}
+export const adminSetRole = (userId: string, role: Role) =>
+  adminRpc('admin_set_role', { p_user: userId, p_role: role })
+export const adminSetAdmin = (userId: string, admin: boolean) =>
+  adminRpc('admin_set_admin', { p_user: userId, p_admin: admin })
+export const adminRemoveUser = (userId: string) =>
+  adminRpc('admin_remove_user', { p_user: userId })
+export const adminRestoreUser = (userId: string) =>
+  adminRpc('admin_restore_user', { p_user: userId })
