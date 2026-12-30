@@ -54,6 +54,11 @@ export interface AppState {
   sessions: Session[]; feedback: Feedback[]; notes: LocalNote[]
   theme: 'claro' | 'escuro' | 'sistema'; blockStart: string; blockName: string
   person: PersonProfile; measurements: Measurement[]
+  /** Planejamento pessoal ("Meus treinos"): chaves ordenadas dos treinos
+   *  escolhidos (remoteId quando existe no banco, senão o id local). */
+  myPlan: string[]
+  /** Treinos tirados dos Meus treinos: o do coach não volta sozinho. */
+  myPlanOff: string[]
 }
 export const emptyPerson = (): PersonProfile =>
   ({ name: '', birthDate: '', weightKg: null, heightCm: null, photo: '' })
@@ -181,7 +186,7 @@ export function initialState(): AppState {
   return {
     exercises: seedExercises(), workouts: [], folders: [], sessions: [], feedback: [], notes: [],
     theme: 'sistema', blockStart: new Date().toISOString().slice(0, 10), blockName: 'Meu bloco',
-    person: emptyPerson(), measurements: [],
+    person: emptyPerson(), measurements: [], myPlan: [], myPlanOff: [],
   }
 }
 

@@ -890,6 +890,54 @@ revoke all on table public.notification_prefs from public, anon, authenticated;
 grant select, insert, update, delete on public.notification_prefs to authenticated;
 
 
+
+-- =====================================================================
+-- Meus treinos (planejamento pessoal) — mesmo conteúdo de
+-- supabase/migracao-meus-treinos.sql; aqui vai junto para instalação
+-- nova. A seleção pessoal de cada pessoa (quais treinos ficam na tela
+-- inicial e em que ordem); included=false guarda a remoção para o
+-- treino do coach não voltar sozinho. Cada um só vê a própria seleção
+-- e só inclui treino próprio ou enviado para ele.
+-- =====================================================================
+
+-- 1. Seleção pessoal ----------------------------------------------------
+create table if not exists public.my_workouts (
+  user_id    uuid not null references public.profiles (id) on delete cascade,
+  workout_id uuid not null references public.workouts (id) on delete cascade,
+  position   int  not null default 0,
+  included   boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, workout_id)
+);
+
+create index if not exists idx_my_workouts_user
+  on public.my_workouts (user_id, position);
+
+alter table public.my_workouts enable row level security;
+
+-- Dono gerencia só a própria seleção, e só com treino próprio ou
+-- enviado para ele. is_my_workout / is_workout_assigned_to_me são
+-- security definer (migração de recursão), então a regra não consulta
+-- workouts "por dentro" das políticas de workouts.
+drop policy if exists my_workouts_own_all on public.my_workouts;
+create policy my_workouts_own_all on public.my_workouts
+  for all to authenticated
+  using (user_id = auth.uid())
+  with check (
+    user_id = auth.uid()
+    and (public.is_my_workout(workout_id)
+         or public.is_workout_assigned_to_me(workout_id))
+  );
+
+-- 2. Permissões (GRANTs), no padrão da migracao-permissoes -------------
+grant usage on schema public to authenticated;
+
+revoke all on table public.my_workouts from public, anon, authenticated;
+-- my_workouts: cada pessoa lê/grava a própria seleção (RLS decide).
+grant select, insert, update, delete on public.my_workouts to authenticated;
+
+
 -- =====================================================================
 -- 6. VIRAR ADMINISTRADOR (faça depois de rodar tudo acima):
 --    troque SEU-EMAIL-AQUI pelo e-mail da sua conta no Ritmo, tire os

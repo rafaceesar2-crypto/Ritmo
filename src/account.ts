@@ -418,6 +418,9 @@ export async function fetchCoachWorkouts(coachId: string): Promise<Workout[]> {
   if (error) throw new Error(friendly(error.message))
   return ((data ?? []) as Record<string, unknown>[]).map((w) => workoutFromRow(w, `remote-${w.id as string}`))
 }
+/** Treinos que eu mesmo criei e estão na conta (coach: a biblioteca;
+ *  aluno: os treinos próprios dele, que também sincronizam). */
+export const fetchOwnWorkouts = fetchCoachWorkouts
 
 /** Treinos que o aluno recebeu do coach, mais recentes primeiro. */
 export async function fetchReceivedWorkouts(studentId: string): Promise<Workout[]> {
@@ -444,6 +447,54 @@ export async function fetchReceivedWorkouts(studentId: string): Promise<Workout[
       blockStart: s.block_start ?? undefined, blockEnd: s.block_end ?? undefined,
     }]
   })
+}
+
+/* ---------------- Meus treinos (planejamento pessoal) ---------------- */
+/** Uma linha da seleção pessoal: treino, posição e se está incluído.
+ *  included=false é a marca de "tirei dos meus treinos": o treino que o
+ *  coach enviou não volta sozinho para a tela inicial. */
+export interface MyPlanEntry { workoutId: string; position: number; included: boolean }
+
+/**
+ * Seleção pessoal salva na conta. Devolve null quando a tabela ainda
+ * não existe (migração pendente): aí a seleção fica só neste aparelho.
+ * Outro erro sobe para quem chama avisar na tela — nada de silêncio.
+ */
+export async function fetchMyPlan(userId: string): Promise<MyPlanEntry[] | null> {
+  const { data, error } = await client().from('my_workouts')
+    .select('workout_id,position,included').eq('user_id', userId)
+    .order('position')
+  if (error) {
+    if (/my_workouts/.test(error.message)) return null
+    throw new Error(friendly(error.message))
+  }
+  return (data ?? []).map((r) => ({
+    workoutId: r.workout_id as string, position: r.position as number,
+    included: !!r.included,
+  }))
+}
+
+/**
+ * Grava a seleção pessoal inteira na conta e CONFIRMA as linhas
+ * gravadas: upsert barrado por RLS afeta 0 linhas sem gerar erro, e
+ * foi assim que o perfil "salvava" sem sincronizar. Se não gravou,
+ * o erro aparece para a pessoa em vez de fingir sucesso.
+ */
+export async function saveMyPlanRemote(userId: string, entries: MyPlanEntry[]) {
+  if (!entries.length) return
+  const { data, error } = await client().from('my_workouts').upsert(
+    entries.map((e) => ({ user_id: userId, workout_id: e.workoutId,
+      position: e.position, included: e.included,
+      updated_at: new Date().toISOString() })),
+    { onConflict: 'user_id,workout_id' }).select('workout_id')
+  if (error) throw new Error(/my_workouts/.test(error.message)
+    ? 'Meus treinos ficaram só neste aparelho: para sincronizar, rode a ' +
+      'migração supabase/migracao-meus-treinos.sql no Supabase.'
+    : friendly(error.message))
+  if (!data?.length || data.length < entries.length) throw new Error(
+    'Meus treinos ficaram só neste aparelho: o banco não aceitou a ' +
+    'gravação. Rode a migração supabase/migracao-meus-treinos.sql no ' +
+    'Supabase e toque em incluir de novo.')
 }
 
 /** Grava a sessão registrada na conta (o coach do aluno consegue ver). */

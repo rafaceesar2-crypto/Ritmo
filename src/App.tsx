@@ -21,11 +21,13 @@ import {
   currentUserId, deleteFolderRemote, deleteWorkoutRemote,
   fetchAdminOverview, fetchCoachAssignments, fetchCoachComments,
   fetchCoachWorkouts, fetchComments, fetchFolders, fetchMyCoach, fetchMySessions,
-  fetchProfileOrCreate, fetchReceivedWorkouts, fetchStudentNotes,
+  fetchMyPlan, fetchOwnWorkouts, fetchProfileOrCreate, fetchReceivedWorkouts,
+  fetchStudentNotes,
   deleteMeasurementRemote, fetchMeasurements, fetchPersonOf,
   fetchStudentSessions, fetchStudentSessionsFull, fetchStudents, linkToCoach,
   markCommentsRead, onAuthChange, postComment, pushSessionRemote, renewAssignment,
-  renameFolderRemote, saveMeasurementRemote, saveWorkoutRemote,
+  renameFolderRemote, saveMeasurementRemote, saveMyPlanRemote,
+  saveWorkoutRemote,
   sendWorkoutToStudents, signIn, signOut, signUp, unlink,
   updatePersonProfile,
 } from './account'
@@ -52,6 +54,15 @@ function expiryText(endIso?: string): string | null {
 const blockLine = (w: Workout) => w.blockStart && w.blockEnd
   ? `Bloco de 8 semanas: ${fmtDate(w.blockStart)} a ${fmtDate(w.blockEnd)}` : null
 const isCond = (w: Workout) => w.kind === 'condicionamento'
+/** Chave de um treino no planejamento pessoal: o id do banco quando
+ *  existe (igual em todos os aparelhos), senão o id deste aparelho. */
+const planKey = (w: Workout) => w.remoteId ?? w.id
+const isUuidKey = (k: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(k)
+/** Quando um treino ganha id do banco, a seleção pessoal troca a chave
+ *  local pela do banco, para continuar apontando para o mesmo treino. */
+const remapPlanKey = (keys: string[], oldKey: string, newKey: string) =>
+  [...new Set(keys.map((k) => k === oldKey ? newKey : k))]
 const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2)
   .map((x) => x[0]?.toUpperCase()).join('') || '?'
 function Avatar({ person, size = 44 }: { person?: PersonProfile | null; size?: number }) {
@@ -189,6 +200,64 @@ export default function App() {
               : 'Perfil e medidas ainda não sincronizaram com a conta.')
           }
         }
+        // Planejamento pessoal ("Meus treinos"): mescla a seleção da
+        // conta com a deste aparelho. Remoção feita em qualquer aparelho
+        // é respeitada (o treino do coach não volta sozinho); escolha
+        // que só existe aqui sobe para a conta. Treino recebido do
+        // coach entra automaticamente, na ordem em que foi enviado.
+        const applyPlan = async (workoutsFinal: Workout[], received: Workout[]) => {
+          let rows: Awaited<ReturnType<typeof fetchMyPlan>> = null
+          try { rows = await fetchMyPlan(userId) }
+          catch (e) {
+            if (alive) setToast(e instanceof Error
+              ? `Não consegui puxar seus Meus treinos da conta: ${e.message}`
+              : 'Não consegui puxar seus Meus treinos da conta agora.')
+          }
+          if (!alive) return
+          const canonical = new Map<string, string>()
+          for (const w of workoutsFinal) {
+            canonical.set(w.id, planKey(w))
+            if (w.remoteId) canonical.set(w.remoteId, w.remoteId)
+          }
+          const normKeys = (keys: string[]) =>
+            [...new Set(keys.map((k) => canonical.get(k) ?? k))]
+          const present = new Set(workoutsFinal.map(planKey))
+          const localPlan = normKeys(stateRef.current.myPlan ?? [])
+            .filter((k) => present.has(k))
+          const localOff = normKeys(stateRef.current.myPlanOff ?? [])
+            .filter((k) => present.has(k))
+          const remoteIncluded = (rows ?? []).filter((r) => r.included)
+            .map((r) => r.workoutId).filter((k) => present.has(k))
+          const remoteOff = (rows ?? []).filter((r) => !r.included)
+            .map((r) => r.workoutId).filter((k) => present.has(k))
+          const knownRemote = new Set((rows ?? []).map((r) => r.workoutId))
+          let plan = [
+            ...remoteIncluded.filter((k) => !localOff.includes(k)),
+            ...localPlan.filter((k) => !knownRemote.has(k) &&
+              !remoteOff.includes(k) && !remoteIncluded.includes(k)),
+          ]
+          let off = [...new Set([...remoteOff, ...localOff])]
+            .filter((k) => !plan.includes(k))
+          for (const w of [...received].reverse()) {
+            const k = planKey(w)
+            if (!plan.includes(k) && !off.includes(k)) plan = [...plan, k]
+          }
+          plan = [...new Set(plan)]; off = off.filter((k) => !plan.includes(k))
+          setState((st) => ({ ...st, myPlan: plan, myPlanOff: off }))
+          const entries = [
+            ...plan.filter(isUuidKey).map((k, i) =>
+              ({ workoutId: k, position: i, included: true })),
+            ...off.filter(isUuidKey).map((k, i) =>
+              ({ workoutId: k, position: 1000 + i, included: false })),
+          ]
+          if (entries.length) {
+            try { await saveMyPlanRemote(userId, entries) }
+            catch (e) {
+              if (alive) setToast(e instanceof Error ? e.message
+                : 'Meus treinos ficaram só neste aparelho por enquanto.')
+            }
+          }
+        }
         if (prof.role === 'coach' || prof.isAdmin) {
           const sts = prof.role === 'coach' ? await fetchStudents(userId) : []
           const [remoteFolders, mine] = await Promise.all([
@@ -228,13 +297,33 @@ export default function App() {
           setState((st) => ({ ...st, folders,
             workouts: mergeWorkouts(st.workouts.map(remap), workouts),
             exercises: ensureExercises(st.exercises, workouts) }))
+          await applyPlan(workouts, [])
         } else {
-          const [coach, received] = await Promise.all([fetchMyCoach(userId), fetchReceivedWorkouts(userId)])
+          const [coach, received, own] = await Promise.all([
+            fetchMyCoach(userId), fetchReceivedWorkouts(userId),
+            fetchOwnWorkouts(userId).catch(() => [] as Workout[])])
           if (!alive) return
           setMyCoach(coach)
           setCoachComments(await fetchCoachComments(userId).catch(() => []))
-          setState((st) => ({ ...st, workouts: mergeWorkouts(st.workouts, received),
-            exercises: ensureExercises(st.exercises, received) }))
+          // Treinos próprios do aluno também sincronizam na conta, para
+          // os Meus treinos serem os mesmos no celular e no PC. Os que
+          // só existem neste aparelho sobem agora.
+          let workouts = mergeWorkouts(
+            mergeWorkouts(stateRef.current.workouts, own), received)
+          let ownFailed = false
+          for (const w of workouts.filter((x) => x.origin !== 'coach' && !x.remoteId)) {
+            try {
+              const remoteId = await saveWorkoutRemote(userId, w)
+              workouts = workouts.map((x) => x.id === w.id ? { ...x, remoteId } : x)
+            } catch { ownFailed = true }
+          }
+          if (!alive) return
+          if (ownFailed) setToast('Um treino seu ficou só neste aparelho. ' +
+            'Confira a conexão e tente de novo ao reabrir o app.')
+          setState((st) => ({ ...st,
+            workouts: mergeWorkouts(st.workouts, workouts),
+            exercises: ensureExercises(st.exercises, workouts) }))
+          await applyPlan(workouts, received)
         }
         const remoteSessions = await fetchMySessions(userId).catch(() => [])
         if (alive && remoteSessions.length)
@@ -249,6 +338,51 @@ export default function App() {
   }, [userId, authNonce])
 
   const exById = useMemo(() => Object.fromEntries(state.exercises.map((e) => [e.id, e])), [state.exercises])
+
+  /** Grava a seleção pessoal na conta; erro aparece na tela, nunca some. */
+  async function syncMyPlan(plan: string[], off: string[], workouts: Workout[]) {
+    if (!userId || !profile) return
+    const resolve = (k: string) => isUuidKey(k) ? k
+      : workouts.find((w) => w.id === k)?.remoteId
+    const entries = [
+      ...plan.map((k, i) => ({ workoutId: resolve(k), position: i, included: true })),
+      ...off.map((k, i) => ({ workoutId: resolve(k), position: 1000 + i, included: false })),
+    ].filter((e): e is { workoutId: string; position: number; included: boolean } =>
+      !!e.workoutId && isUuidKey(e.workoutId))
+    if (!entries.length) return
+    try { await saveMyPlanRemote(userId, entries) }
+    catch (e) {
+      setToast(e instanceof Error ? e.message
+        : 'Meus treinos ficaram só neste aparelho por enquanto.')
+    }
+  }
+
+  /** Inclui ou tira um treino dos Meus treinos (sem apagar o treino). */
+  function toggleMyPlan(w: Workout) {
+    const key = planKey(w)
+    const included = (state.myPlan ?? []).includes(key)
+    const plan = included
+      ? state.myPlan.filter((k) => k !== key)
+      : [...(state.myPlan ?? []), key]
+    const off = included
+      ? [...new Set([...(state.myPlanOff ?? []), key])]
+      : (state.myPlanOff ?? []).filter((k) => k !== key)
+    setState((st) => ({ ...st, myPlan: plan, myPlanOff: off }))
+    setToast(included
+      ? `"${w.name}" saiu dos Meus treinos. O treino continua salvo.`
+      : `"${w.name}" entrou nos Meus treinos, na tela inicial. ⭐`)
+    void syncMyPlan(plan, off, state.workouts)
+  }
+
+  /** Sobe/desce um treino na ordem dos Meus treinos. */
+  function moveMyPlan(w: Workout, dir: -1 | 1) {
+    const plan = [...(state.myPlan ?? [])]
+    const i = plan.indexOf(planKey(w)); const j = i + dir
+    if (i < 0 || j < 0 || j >= plan.length) return
+    ;[plan[i], plan[j]] = [plan[j], plan[i]]
+    setState((st) => ({ ...st, myPlan: plan }))
+    void syncMyPlan(plan, state.myPlanOff ?? [], state.workouts)
+  }
 
   function saveSession(s: Session) {
     const before = prMap(state)
@@ -275,14 +409,17 @@ export default function App() {
       exercises: [...st.exercises, ...newEx.filter((e) => !st.exercises.some((x) => x.id === e.id))],
     }))
     setCreating(false); setEditing(null)
-    // Coach/admin: o treino entra na biblioteca da conta na hora (não só
-    // quando envia para aluno), para aparecer igual nos outros aparelhos.
-    if (userId && profile && canLibrary && saved.origin !== 'coach') {
+    // O treino próprio entra na conta na hora: coach/admin na biblioteca,
+    // aluno nos treinos dele. Assim ele aparece igual nos outros
+    // aparelhos e pode entrar nos Meus treinos sincronizados.
+    if (userId && profile && saved.origin !== 'coach') {
       try {
         const remoteId = await saveWorkoutRemote(userId, saved)
         saved.remoteId = remoteId
-        setState((st) => ({ ...st, workouts: st.workouts.map((x) =>
-          x.id === saved.id ? { ...x, remoteId } : x) }))
+        setState((st) => ({ ...st,
+          workouts: st.workouts.map((x) => x.id === saved.id ? { ...x, remoteId } : x),
+          myPlan: remapPlanKey(st.myPlan ?? [], saved.id, remoteId),
+          myPlanOff: remapPlanKey(st.myPlanOff ?? [], saved.id, remoteId) }))
       } catch (e) {
         setToast(e instanceof Error ? e.message
           : 'Treino salvo neste aparelho; não consegui sincronizar com a conta.')
@@ -300,8 +437,10 @@ export default function App() {
       try {
         const remoteId = await saveWorkoutRemote(userId, updated)
         if (remoteId !== updated.remoteId)
-          setState((st) => ({ ...st, workouts: st.workouts.map((x) =>
-            x.id === w.id ? { ...x, remoteId } : x) }))
+          setState((st) => ({ ...st,
+            workouts: st.workouts.map((x) => x.id === w.id ? { ...x, remoteId } : x),
+            myPlan: remapPlanKey(st.myPlan ?? [], w.id, remoteId),
+            myPlanOff: remapPlanKey(st.myPlanOff ?? [], w.id, remoteId) }))
       } catch (e) {
         setToast(e instanceof Error ? e.message : 'Não consegui sincronizar a biblioteca.')
       }
@@ -324,7 +463,10 @@ export default function App() {
   }
 
   async function removeWorkout(w: Workout) {
-    setState((st) => ({ ...st, workouts: st.workouts.filter((x) => x.id !== w.id) }))
+    setState((st) => ({ ...st,
+      workouts: st.workouts.filter((x) => x.id !== w.id),
+      myPlan: (st.myPlan ?? []).filter((k) => k !== planKey(w) && k !== w.id),
+      myPlanOff: (st.myPlanOff ?? []).filter((k) => k !== planKey(w) && k !== w.id) }))
     if (userId && w.remoteId && w.origin !== 'coach') {
       try { await deleteWorkoutRemote(userId, w.remoteId) }
       catch { setToast('Treino excluído aqui, mas não consegui excluir da conta.') }
@@ -400,10 +542,18 @@ export default function App() {
         : [...workouts, base]
       if (!existing) created++
     }
-    setState((st) => ({ ...st, folders, exercises, workouts }))
+    setState((st) => {
+      let myPlan = st.myPlan ?? []; let myPlanOff = st.myPlanOff ?? []
+      for (const w of workouts) if (w.remoteId) {
+        myPlan = remapPlanKey(myPlan, w.id, w.remoteId)
+        myPlanOff = remapPlanKey(myPlanOff, w.id, w.remoteId)
+      }
+      return { ...st, folders, exercises, workouts, myPlan, myPlanOff }
+    })
     setTab('treinos')
     setToast(created
-      ? `${created} treino(s) padrão da planilha M10 criados na sua biblioteca.`
+      ? `${created} treino(s) padrão da planilha M10 criados. Toque em ` +
+        '"Incluir nos meus treinos" nos que você quer na tela inicial.'
       : 'Os treinos da planilha M10 já estavam na sua biblioteca.')
   }
 
@@ -417,7 +567,8 @@ export default function App() {
     // padrão do admin) não fica visível para a próxima pessoa no aparelho.
     setState((st) => ({ ...st,
       workouts: st.workouts.filter((w) => w.origin !== 'coach' && !w.remoteId),
-      folders: [], person: emptyPerson(), measurements: [] }))
+      folders: [], person: emptyPerson(), measurements: [],
+      myPlan: [], myPlanOff: [] }))
     setToast('Você saiu da conta.')
   }
 
@@ -500,8 +651,11 @@ export default function App() {
           ? <SendWorkout workout={sending} coachId={userId} students={students}
               refreshStudents={async () => setStudents(await fetchStudents(userId))}
               onDone={(remoteId, count) => {
-                setState((st) => ({ ...st, workouts: st.workouts.map((w) =>
-                  w.id === sending.id ? { ...w, remoteId } : w) }))
+                setState((st) => ({ ...st,
+                  workouts: st.workouts.map((w) =>
+                    w.id === sending.id ? { ...w, remoteId } : w),
+                  myPlan: remapPlanKey(st.myPlan ?? [], sending.id, remoteId),
+                  myPlanOff: remapPlanKey(st.myPlanOff ?? [], sending.id, remoteId) }))
                 setSending(null); setTab('treinos')
                 setToast(count ? `Treino enviado para ${count} aluno(s)! 📩` : 'Treino salvo. Envie quando quiser em Treinos.')
               }}
@@ -513,6 +667,7 @@ export default function App() {
           : <>
               {tab === 'inicio' && <Home state={state} week={week} go={setTab}
                 start={setActiveWorkout} create={() => setCreating(true)}
+                togglePlan={toggleMyPlan} movePlan={moveMyPlan}
                 profile={profile} myCoach={myCoach} toast={setToast}
                 coachComments={coachComments}
                 expiringCount={coachAssignments.filter((a) => daysToExpire(a.blockEnd) <= 7).length}
@@ -538,8 +693,18 @@ export default function App() {
                     void notify('observacao', [coach.id],
                       { text: state.notes.find((x) => !x.sent)?.text })
                   const received = await fetchReceivedWorkouts(userId)
-                  setState((st) => ({ ...st, workouts: mergeWorkouts(st.workouts, received),
+                  // Treino do coach entra automaticamente nos Meus
+                  // treinos, respeitando o que já foi tirado deles.
+                  let plan = [...(state.myPlan ?? [])]
+                  const off = state.myPlanOff ?? []
+                  for (const w of [...received].reverse()) {
+                    const k = planKey(w)
+                    if (!plan.includes(k) && !off.includes(k)) plan = [...plan, k]
+                  }
+                  const merged = mergeWorkouts(state.workouts, received)
+                  setState((st) => ({ ...st, workouts: merged, myPlan: plan,
                     exercises: ensureExercises(st.exercises, received) }))
+                  void syncMyPlan(plan, off, merged)
                 } }} />}
               {tab === 'treinos' && <Workouts state={state} start={setActiveWorkout} create={() => setCreating(true)}
                 isCoach={isCoach} canLibrary={canLibrary} profile={profile} myCoach={myCoach}
@@ -547,6 +712,7 @@ export default function App() {
                 onNote={(text, w, exerciseName) => void addNote(text, w, exerciseName)}
                 remove={(w) => void removeWorkout(w)}
                 duplicate={(w) => void duplicateWorkout(w)}
+                togglePlan={toggleMyPlan}
                 updateLibrary={(w, patch) => void updateWorkoutLibrary(w, patch)}
                 createFolder={(name) => void createFolder(name)}
                 renameFolder={(f, name) => void renameFolder(f, name)}
@@ -1260,14 +1426,19 @@ const prText = (state: AppState, id: string) => {
 }
 
 /* ---------------- Início ---------------- */
-function Home({ state, week, go, start, create, profile, myCoach, toast, onLinked, coachComments, expiringCount, markRead }: {
+function Home({ state, week, go, start, create, togglePlan, movePlan, profile, myCoach, toast, onLinked, coachComments, expiringCount, markRead }: {
   state: AppState; week: number; go: (t: Tab) => void; start: (w: Workout) => void; create: () => void
+  togglePlan: (w: Workout) => void; movePlan: (w: Workout, dir: -1 | 1) => void
   profile: Profile | null; myCoach: { id: string; name: string } | null
   toast: (s: string) => void; onLinked: () => Promise<void>
   coachComments: CommentMsg[]; expiringCount: number; markRead: () => Promise<void>
 }) {
   const coachWorkout = state.workouts.find((w) => w.origin === 'coach')
   const today = coachWorkout ?? state.workouts[state.sessions.length % Math.max(1, state.workouts.length)]
+  // Planejamento pessoal: os treinos escolhidos, na ordem da pessoa.
+  const myWorkouts = (state.myPlan ?? [])
+    .map((k) => state.workouts.find((w) => planKey(w) === k))
+    .filter((w): w is Workout => !!w)
   const thisWeek = state.sessions.filter((s) => s.week === week).length
   const exp = today ? expectedEffort(today.effort, week) : null
   const expiringMine = state.workouts.filter((w) => w.origin === 'coach' && expiryText(w.blockEnd))
@@ -1298,7 +1469,50 @@ function Home({ state, week, go, start, create, profile, myCoach, toast, onLinke
           ))}
         </div>
       )}
-      {today ? (
+      {myWorkouts.length > 0 && <>
+        <h2>⭐ Meus treinos</h2>
+        <p className="muted small">Seu planejamento: toque em Começar e
+          treine, sem procurar na biblioteca. Use ↑ ↓ para ordenar.</p>
+        {myWorkouts.map((w, i) => {
+          const wExp = expectedEffort(w.effort, week)
+          return (
+            <div className="card hero" key={w.id}>
+              <div className="row between gap wrap">
+                <h2>{i + 1}. {w.name}</h2>
+                <span className="row gap wrap">
+                  {w.origin === 'coach' && <span className="badge coach">
+                    Do seu coach{w.coachName ? ` · ${w.coachName}` : ''}</span>}
+                  {isCond(w) && <span className="badge">Só condicionamento</span>}
+                  <span className="badge">{EFFORTS[w.effort].label}</span>
+                </span>
+              </div>
+              <p className="muted">{isCond(w) ? 'Só condicionamento'
+                : `${w.items.length} exercícios`} · esforço esperado {wExp[0]}–{wExp[1]} de 10</p>
+              {blockLine(w) && <p className="muted small">{blockLine(w)}
+                {expiryText(w.blockEnd) && <span className="warn"> · {expiryText(w.blockEnd)}</span>}</p>}
+              <button className="primary big" onClick={() => start(w)}>
+                Começar {w.name}</button>
+              <div className="row gap wrap">
+                <button className="ghost" disabled={i === 0}
+                  onClick={() => movePlan(w, -1)}>↑ Subir</button>
+                <button className="ghost" disabled={i === myWorkouts.length - 1}
+                  onClick={() => movePlan(w, 1)}>↓ Descer</button>
+                <button className="ghost" onClick={() => togglePlan(w)}>
+                  Tirar dos meus treinos</button>
+              </div>
+            </div>
+          )
+        })}
+      </>}
+      {myWorkouts.length === 0 && state.workouts.length > 0 && (
+        <button className="card pick" onClick={() => go('treinos')}>
+          <b>⭐ Monte seus Meus treinos</b>
+          <span className="muted">Em Treinos, toque em “Incluir nos meus
+            treinos” nos treinos do seu planejamento. Eles ficam aqui na
+            tela inicial, na sua ordem, prontos para começar.</span>
+        </button>
+      )}
+      {myWorkouts.length === 0 && (today ? (
         <div className="card hero">
           <div className="muted small">{today.origin === 'coach'
             ? `TREINO DO COACH${today.coachName ? ` · ${today.coachName.toUpperCase()}` : ''}`
@@ -1332,7 +1546,7 @@ function Home({ state, week, go, start, create, profile, myCoach, toast, onLinke
                 ajudar, e dá para montar do zero também.</p>}
           <button className="primary big" onClick={create}>
             {profile?.role === 'coach' ? 'Criar treino para meus alunos' : 'Criar meu primeiro treino'}</button>
-        </div>}
+        </div>)}
       <div className="grid2">
         <button className="card stat" onClick={() => go('evolucao')}>
           <b>{thisWeek}</b><span>treinos nesta semana</span></button>
@@ -1412,7 +1626,7 @@ function Hub({ state, week, go }: { state: AppState; week: number; go: (t: Tab) 
 
 /* ---------------- Treinos (biblioteca do coach/admin) ---------------- */
 function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, myCoach,
-  edit, send, onNote, duplicate, updateLibrary, createFolder, renameFolder,
+  edit, send, onNote, duplicate, togglePlan, updateLibrary, createFolder, renameFolder,
   deleteFolder, seedM10 }: {
   state: AppState; start: (w: Workout) => void; create: () => void
   remove: (w: Workout) => void; isCoach: boolean; canLibrary: boolean
@@ -1420,6 +1634,7 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
   edit: (w: Workout) => void; send: (w: Workout) => void
   onNote: (text: string, w: Workout, exerciseName?: string) => void
   duplicate: (w: Workout) => void
+  togglePlan: (w: Workout) => void
   updateLibrary: (w: Workout, patch: Partial<Workout>) => void
   createFolder: (name: string) => void
   renameFolder: (f: WorkoutFolder, name: string) => void
@@ -1555,6 +1770,8 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
           <div className="row between"><h2>{w.name}</h2>
             <span className="row gap wrap">
               {w.origin === 'coach' && <span className="badge coach">Do seu coach{w.coachName ? ` · ${w.coachName}` : ''}</span>}
+              {(state.myPlan ?? []).includes(planKey(w)) &&
+                <span className="badge coach">⭐ Nos meus treinos</span>}
               {isCond(w) && <span className="badge">Só condicionamento</span>}
               <span className="badge">{EFFORTS[w.effort].label}</span>
             </span></div>
@@ -1574,6 +1791,11 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
           <Blocks w={w} only={['conditioning', 'accessories']} />
           <div className="row gap wrap">
             <button className="primary grow" onClick={() => start(w)}>Começar</button>
+            {(state.myPlan ?? []).includes(planKey(w))
+              ? <button className="ghost" onClick={() => togglePlan(w)}>
+                  ⭐ Nos meus treinos — tirar</button>
+              : <button className="ghost" onClick={() => togglePlan(w)}>
+                  ➕ Incluir nos meus treinos</button>}
             {isCoach && w.origin !== 'coach' &&
               <button className="ghost" onClick={() => send(w)}>Enviar p/ alunos</button>}
             {canLibrary && w.origin !== 'coach' &&

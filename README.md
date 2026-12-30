@@ -169,6 +169,13 @@ São três contas gratuitas. Faça nesta ordem:
      **Notificações no celular**, abaixo, para cadastrar as variáveis
      na Vercel. Quem rodar o `schema.sql` atual já recebe as tabelas
      junto e não precisa da migração.
+   - **Atualização dos Meus treinos (quem já publicou)?** Rode só a
+     [`supabase/migracao-meus-treinos.sql`](supabase/migracao-meus-treinos.sql)
+     no SQL Editor **antes** de subir a atualização do app no GitHub
+     (uma vez; rodar de novo não quebra nada). Ela cria a tabela da
+     seleção pessoal. Sem ela, os Meus treinos funcionam só neste
+     aparelho e o app avisa na tela. Quem rodar o `schema.sql` atual
+     já recebe tudo junto e não precisa da migração.
 3. Vá em **Settings → API** e copie dois valores: a **Project URL** e a
    chave **anon public**. Você vai usar os dois na Vercel.
 4. (Recomendado para teste) Em **Authentication → Providers → Email**,
@@ -289,10 +296,23 @@ com texto livre de spam: título e texto são montados no servidor.
 
 ## O que tem no app
 
-- **Início**: treino do dia em destaque (o do coach, quando houver), semana
-  do bloco de 8 semanas, vínculo com o coach para o aluno e, no fim da
-  tela, o **hub pessoal**: cartões de peso/IMC, medidas, evolução e PR
-  mais recente.
+- **Início**: no topo, **⭐ Meus treinos**, o planejamento pessoal da
+  pessoa: os treinos que ela escolheu, na ordem dela, cada um com botão
+  grande de começar, subir/descer e tirar da seleção (sem apagar o
+  treino). Sem seleção, aparece o treino do dia em destaque (o do
+  coach, quando houver) e o convite para montar os Meus treinos.
+  Depois: semana do bloco de 8 semanas, vínculo com o coach para o
+  aluno e, no fim da tela, o **hub pessoal**: cartões de peso/IMC,
+  medidas, evolução e PR mais recente.
+- **Meus treinos (planejamento pessoal)**: em **Treinos**, cada treino
+  tem **"➕ Incluir nos meus treinos"** (coach e administrador escolhem
+  da biblioteca — ex.: os quatro da planilha M10 ficam na tela inicial;
+  aluno inclui os próprios se quiser). Treino **recebido do coach entra
+  automaticamente** nos Meus treinos do aluno, na ordem enviada; se ele
+  tirar, não volta sozinho. A seleção e a ordem sincronizam na conta
+  (celular e PC iguais), cada pessoa só vê a própria, e erro de
+  sincronização aparece na tela em vez de fingir que salvou. No modo
+  demonstração a seleção fica só neste aparelho.
 - **Treinos / Biblioteca**: para **coach e administrador**, a aba vira
   biblioteca: pastas (criar, renomear, excluir sem apagar treinos),
   etiquetas livres por treino, busca pelo nome, filtros por tipo, pasta
@@ -303,7 +323,8 @@ com texto livre de spam: título e texto são montados no servidor.
   treinos de forma simples, sem pastas, etiquetas nem filtros, e os
   treinos recebidos seguem destacados com o selo "Do seu coach". No
   modo demonstração a biblioteca fica liberada para testar, com dados
-  locais. Sair da conta limpa a biblioteca sincronizada do aparelho.
+  locais. Sair da conta limpa a biblioteca sincronizada e a seleção
+  dos Meus treinos do aparelho.
 - **Treinos padrão da planilha M10** (só administrador): botão na aba
   **Admin** e na biblioteca do admin cria Força 1, Força 2, os três
   condicionamentos e Acessórios e core na pasta "Planilha M10", com
@@ -399,17 +420,22 @@ supabase/
   migracao-notificacoes.sql  aparelhos inscritos para notificação e
                         lembrete de treino (+ agendamento opcional
                         a cada 15 min pelo pg_cron do Supabase)
+  migracao-meus-treinos.sql  seleção pessoal "Meus treinos" (quais
+                        treinos ficam na tela inicial e em que ordem;
+                        remoção guardada para o treino do coach não
+                        voltar sozinho)
 ```
 
 ## Limites conhecidos desta versão
 
 - O histórico (sessões, PRs) fica salvo no aparelho e também na conta;
   ao entrar em outro aparelho, as sessões da conta são trazidas de volta.
-  Treinos criados pelo próprio aluno e exercícios personalizados ainda
-  vivem só no aparelho. Já a biblioteca do coach/admin (pastas,
-  etiquetas e treinos dele) sincroniza na conta.
-- O aluno pode ter mais de um coach vinculado; a tela inicial mostra o
-  treino mais recente recebido.
+  A biblioteca do coach/admin (pastas, etiquetas e treinos dele), os
+  treinos criados pelo próprio aluno e a seleção dos Meus treinos
+  sincronizam na conta. Exercícios personalizados ainda vivem só no
+  aparelho (o nome deles é reconstruído a partir do treino).
+- O aluno pode ter mais de um coach vinculado; os treinos recebidos de
+  todos entram nos Meus treinos dele.
 - A foto de perfil é guardada reduzida (JPEG base64, até ~512px) na
   própria tabela de perfis, para não precisar configurar Storage no
   Supabase. Funciona bem nesse tamanho; fotos grandes são reduzidas
