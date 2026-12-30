@@ -161,7 +161,7 @@ export default function App() {
   if (supabaseEnabled && !demo && !userId) {
     return (
       <div className="app">
-        <header className="top"><div className="logo">🏋️ Ritmo</div></header>
+        <header className="top"><div className="logo"><img className="logo-img" src="/icons/icon-192.png" alt="" /> Ritmo</div></header>
         <main>
           {!authReady
             ? <div className="card"><p className="muted">Carregando…</p></div>
@@ -176,7 +176,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="top">
-        <div className="logo">🏋️ Ritmo</div>
+        <div className="logo"><img className="logo-img" src="/icons/icon-192.png" alt="" /> Ritmo</div>
         <div className="muted small">
           {profile ? <>{profile.name} · <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}</b> · </> : null}
           Semana {week} de 8
@@ -229,7 +229,7 @@ export default function App() {
                     exercises: ensureExercises(st.exercises, received) }))
                 } }} />}
               {tab === 'treinos' && <Workouts state={state} start={setActiveWorkout} create={() => setCreating(true)}
-                isCoach={isCoach} edit={setEditing} send={setSending}
+                isCoach={isCoach} profile={profile} myCoach={myCoach} edit={setEditing} send={setSending}
                 onNote={(text, w, exerciseName) => void addNote(text, w, exerciseName)}
                 remove={(id) => setState((st) => ({ ...st, workouts: st.workouts.filter((w) => w.id !== id) }))} />}
               {tab === 'exercicios' && <Exercises state={state}
@@ -821,8 +821,22 @@ function Home({ state, week, go, start, create, profile, myCoach, toast, onLinke
           </ul>
           <button className="primary big" onClick={() => start(today)}>Começar treino de hoje</button>
         </div>
-      ) : <div className="card"><p>Nenhum treino ainda.</p>
-          <button className="primary big" onClick={create}>Criar meu primeiro treino</button></div>}
+      ) : <div className="card">
+          <h2>Nenhum treino ainda</h2>
+          {profile?.role === 'aluno' && myCoach
+            ? <p className="muted">Seu coach {myCoach.name} ainda não enviou um treino para você.
+                Quando ele enviar, aparece aqui. Se quiser, você também pode criar um treino seu.</p>
+            : profile?.role === 'aluno'
+            ? <p className="muted">Se você tem um coach, vincule pelo código de convite dele no cartão
+                abaixo e o treino que ele enviar aparece aqui. Ou crie um treino seu agora.</p>
+            : profile?.role === 'coach'
+            ? <p className="muted">Crie seu primeiro treino e envie para os seus alunos. Eles recebem
+                no perfil deles, com bloco de 8 semanas.</p>
+            : <p className="muted">Crie seu primeiro treino para começar. Tem modelos prontos para
+                ajudar, e dá para montar do zero também.</p>}
+          <button className="primary big" onClick={create}>
+            {profile?.role === 'coach' ? 'Criar treino para meus alunos' : 'Criar meu primeiro treino'}</button>
+        </div>}
       <div className="grid2">
         <button className="card stat" onClick={() => go('evolucao')}>
           <b>{thisWeek}</b><span>treinos nesta semana</span></button>
@@ -850,14 +864,29 @@ function Home({ state, week, go, start, create, profile, myCoach, toast, onLinke
 }
 
 /* ---------------- Treinos ---------------- */
-function Workouts({ state, start, create, remove, isCoach, edit, send, onNote }: {
+function Workouts({ state, start, create, remove, isCoach, profile, myCoach, edit, send, onNote }: {
   state: AppState; start: (w: Workout) => void; create: () => void; remove: (id: string) => void
-  isCoach: boolean; edit: (w: Workout) => void; send: (w: Workout) => void
+  isCoach: boolean; profile: Profile | null; myCoach: { id: string; name: string } | null
+  edit: (w: Workout) => void; send: (w: Workout) => void
   onNote: (text: string, w: Workout, exerciseName?: string) => void
 }) {
   return (
     <section>
       <h1>Seus treinos</h1>
+      {!state.workouts.length && <div className="card">
+        <h2>Nenhum treino ainda</h2>
+        {profile?.role === 'aluno' && myCoach
+          ? <p className="muted">Aguardando o treino do seu coach {myCoach.name}. Quando ele enviar,
+              aparece aqui marcado como “do seu coach”. Você também pode criar um treino seu.</p>
+          : profile?.role === 'aluno'
+          ? <p className="muted">Vincule seu coach pelo código de convite na tela inicial para receber
+              o treino dele, ou crie um treino seu agora.</p>
+          : profile?.role === 'coach'
+          ? <p className="muted">Crie o primeiro treino e envie para os seus alunos pelo botão
+              “Enviar p/ alunos”.</p>
+          : <p className="muted">Crie seu primeiro treino. Os modelos prontos ajudam a montar em
+              poucos toques.</p>}
+      </div>}
       {state.workouts.map((w) => (
         <div className="card" key={w.id}>
           <div className="row between"><h2>{w.name}</h2>
@@ -1349,10 +1378,10 @@ function Settings({ state, setState, toast, profile, myCoach, demo, signOut, ent
       <div className="card">
         <h2>Dados neste aparelho</h2>
         <button className="ghost danger" onClick={() => {
-          if (confirm('Apagar treinos, registros e opiniões deste aparelho e voltar ao início?')) {
-            setState(initialState()); toast('Dados restaurados.')
+          if (confirm('Apagar treinos, registros e opiniões deste aparelho e começar do zero, sem nenhum treino?')) {
+            setState(initialState()); toast('Pronto: aparelho limpo, sem nenhum treino.')
           }
-        }}>Restaurar dados iniciais</button>
+        }}>Apagar dados e começar do zero</button>
       </div>
     </section>
   )

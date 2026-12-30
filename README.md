@@ -181,7 +181,7 @@ e adicione em **Settings → Domains** no projeto da Vercel.
 src/
   App.tsx       telas e fluxos (inclui login, aba Alunos e envio de treino)
   account.ts    contas coach/aluno: cadastro, vínculo, envio, sessões
-  data.ts       tipos, exercícios, treinos de exemplo, esforço esperado
+  data.ts       tipos, biblioteca de exercícios, modelos de treino, esforço esperado (app começa sem treinos)
   store.ts      estado salvo no aparelho (localStorage)
   supabase.ts   conexão opcional com o Supabase (desligada sem variáveis)
   styles.css    visual mobile-first, tema claro/escuro

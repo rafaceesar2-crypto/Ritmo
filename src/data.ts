@@ -100,25 +100,6 @@ export const seedExercises = (): Exercise[] => E.map(([name, group, unit]) => ({
 const item = (name: string, sets: number, target: string, restSec = 60): WorkoutExercise =>
   ({ exerciseId: slug(name), sets, target, restSec })
 
-export const seedWorkouts = (): Workout[] => [
-  { id: 'push', name: 'Push — empurrar', effort: 'puxado', items: [
-    item('Desenvolvimento com barra', 4, '6 reps', 90), item('Supino com halteres', 3, '8 reps'),
-    item('Flexão explosiva', 3, '8 reps'), item('Z-press', 3, '10 reps'),
-    item('Elevação lateral', 3, '12 reps'), item('Isometria overhead', 2, '30 s')] },
-  { id: 'pull', name: 'Pull — puxar', effort: 'puxado', items: [
-    item('Barra fixa (pull-up)', 4, '6 reps', 90), item('Remada unilateral com halter', 3, '10 reps'),
-    item('Remada curvada com barra', 3, '8 reps'), item('Rosca alternada com halteres', 3, '10 reps'),
-    item('Isometria queixo acima da barra', 2, '25 s'), item('Farmer carry', 3, '40 m')] },
-  { id: 'perna-1', name: 'Perna 1', effort: 'puxado', items: [
-    item('Agachamento livre', 4, '5 reps', 120), item('Box squat', 3, '5 reps', 90),
-    item('Stiff (terra romeno)', 3, '8 reps', 90), item('Step-up (subida no banco)', 3, '8 reps'),
-    item('Mesa flexora', 3, '10 reps'), item('Overhead squat', 2, '5 reps')] },
-  { id: 'perna-2', name: 'Perna 2', effort: 'moderado', items: [
-    item('Agachamento frontal', 4, '6 reps', 90), item('Agachamento búlgaro', 3, '8 reps'),
-    item('Passada andando (walking lunge)', 3, '20 reps'), item('Elevação pélvica (hip thrust)', 3, '10 reps'),
-    item('Bike ergométrica', 6, '12 cal'), item('Panturrilha sentado', 3, '12 reps')] },
-]
-
 export const TEMPLATES: { name: string; desc: string; effort: EffortLevel; items: WorkoutExercise[] }[] = [
   { name: 'Iniciante na academia', desc: 'Corpo todo, simples e seguro', effort: 'moderado', items: [
     item('Leg press 45°', 3, '10 reps'), item('Supino com halteres', 3, '10 reps'),
@@ -140,8 +121,8 @@ export const TEMPLATES: { name: string; desc: string; effort: EffortLevel; items
 
 export function initialState(): AppState {
   return {
-    exercises: seedExercises(), workouts: seedWorkouts(), sessions: [], feedback: [], notes: [],
-    theme: 'sistema', blockStart: new Date().toISOString().slice(0, 10), blockName: 'Força + técnica',
+    exercises: seedExercises(), workouts: [], sessions: [], feedback: [], notes: [],
+    theme: 'sistema', blockStart: new Date().toISOString().slice(0, 10), blockName: 'Meu bloco',
   }
 }
 
