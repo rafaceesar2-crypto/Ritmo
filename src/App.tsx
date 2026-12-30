@@ -1,23 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AppState, EFFORTS, EffortLevel, Exercise, GROUPS, MEASURE_FIELDS, Measurement,
-  PersonProfile, Session, SetLog, TEMPLATES, Workout, WorkoutExercise, WorkoutKind,
+  AppState, EFFORTS, EffortLevel, Exercise, GROUPS, M10_EXTRA_EXERCISES,
+  M10_FOLDER, M10_WORKOUTS, MEASURE_FIELDS, Measurement,
+  PersonProfile, Session, SetLog, TEMPLATES, Workout, WorkoutExercise,
+  WorkoutFolder, WorkoutKind,
   ageFrom, bmiOf, blockEndDate, currentWeek, daysToExpire, emptyPerson,
   expectedEffort, fmtNum, initialState, parseHeightCm, parseNum, slug,
 } from './data'
 import { useAppState } from './store'
 import { pushFeedback, supabaseEnabled } from './supabase'
 import {
+  PushState, ReminderPrefs, defaultReminder, disablePush, enablePush,
+  fetchReminder, isIOS, isStandalone, notify, pushState, pushSupported,
+  removePushFromAccount, saveReminder, syncPushSubscription,
+} from './push'
+import {
   AdminOverview, AdminUser, AssignmentInfo, CommentMsg, Profile, Role,
   StudentInfo, StudentSession, StudentSessionFull, adminRemoveUser,
-  adminRestoreUser, adminSetAdmin, adminSetRole, currentUserId,
+  adminRestoreUser, adminSetAdmin, adminSetRole, createFolderRemote,
+  currentUserId, deleteFolderRemote, deleteWorkoutRemote,
   fetchAdminOverview, fetchCoachAssignments, fetchCoachComments,
-  fetchCoachWorkouts, fetchComments, fetchMyCoach, fetchMySessions,
+  fetchCoachWorkouts, fetchComments, fetchFolders, fetchMyCoach, fetchMySessions,
   fetchProfileOrCreate, fetchReceivedWorkouts, fetchStudentNotes,
   deleteMeasurementRemote, fetchMeasurements, fetchPersonOf,
   fetchStudentSessions, fetchStudentSessionsFull, fetchStudents, linkToCoach,
   markCommentsRead, onAuthChange, postComment, pushSessionRemote, renewAssignment,
-  saveMeasurementRemote, sendWorkoutToStudents, signIn, signOut, signUp, unlink,
+  renameFolderRemote, saveMeasurementRemote, saveWorkoutRemote,
+  sendWorkoutToStudents, signIn, signOut, signUp, unlink,
   updatePersonProfile,
 } from './account'
 
@@ -98,6 +107,9 @@ export default function App() {
   const [coachComments, setCoachComments] = useState<CommentMsg[]>([])
   const [coachAssignments, setCoachAssignments] = useState<AssignmentInfo[]>([])
   const isCoach = profile?.role === 'coach'
+  // Biblioteca (pastas/etiquetas/filtros) é ferramenta do coach e do admin.
+  // Aluno cria treino simples, sem categorizar. Demo libera para testar.
+  const canLibrary = demo || isCoach || !!profile?.isAdmin
   const [toast, setToast] = useState('')
   const stateRef = useRef(state); stateRef.current = state
   const week = currentWeek(state.blockStart)
@@ -107,6 +119,26 @@ export default function App() {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
   }, [state.theme])
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 4000); return () => clearTimeout(t) }, [toast])
+
+  // Notificação tocada: abre na aba certa (?aba=treinos etc. ou com o
+  // app já aberto, via mensagem do service worker).
+  useEffect(() => {
+    const goTab = (url: string) => {
+      const aba = new URL(url, location.origin).searchParams.get('aba') as Tab | null
+      if (aba && ['inicio', 'treinos', 'alunos', 'ajustes'].includes(aba)) {
+        setTab(aba); setActiveWorkout(null); setCreating(false); setEditing(null); setSending(null)
+      }
+    }
+    if (location.search.includes('aba=')) {
+      goTab(location.href)
+      history.replaceState(null, '', location.pathname)
+    }
+    const onMsg = (e: MessageEvent) => {
+      if (e.data?.type === 'ritmo-abrir' && e.data.url) goTab(e.data.url)
+    }
+    navigator.serviceWorker?.addEventListener('message', onMsg)
+    return () => navigator.serviceWorker?.removeEventListener('message', onMsg)
+  }, [])
 
   useEffect(() => {
     if (!supabaseEnabled) return
@@ -122,6 +154,7 @@ export default function App() {
         const prof = await fetchProfileOrCreate(userId)
         if (!alive || !prof) return
         setProfile(prof); setDemo(false); setShowAuth(false); localStorage.removeItem('ritmo-demo')
+        void syncPushSubscription(userId)
         let remoteMeasures: Measurement[] = []
         try { remoteMeasures = await fetchMeasurements(userId) }
         catch { setToast('Não consegui puxar suas medidas da conta agora. Confira a conexão e reabra o app.') }
@@ -156,12 +189,45 @@ export default function App() {
               : 'Perfil e medidas ainda não sincronizaram com a conta.')
           }
         }
-        if (prof.role === 'coach') {
-          const [sts, mine] = await Promise.all([fetchStudents(userId), fetchCoachWorkouts(userId)])
+        if (prof.role === 'coach' || prof.isAdmin) {
+          const sts = prof.role === 'coach' ? await fetchStudents(userId) : []
+          const [remoteFolders, mine] = await Promise.all([
+            fetchFolders(userId).catch(() => [] as WorkoutFolder[]),
+            fetchCoachWorkouts(userId)])
           if (!alive) return
           setStudents(sts)
-          setCoachAssignments(await fetchCoachAssignments(userId, sts).catch(() => []))
-          setState((st) => ({ ...st, workouts: mergeWorkouts(st.workouts, mine) }))
+          if (prof.role === 'coach')
+            setCoachAssignments(await fetchCoachAssignments(userId, sts).catch(() => []))
+          // Biblioteca: pastas do aparelho que ainda não estão na conta
+          // sobem agora; treinos próprios só locais também, para a
+          // biblioteca ser a mesma no celular e no PC.
+          const localNow = stateRef.current
+          const folders = [...remoteFolders]
+          const folderIdMap = new Map<string, string>()
+          for (const f of localNow.folders) {
+            const match = folders.find((x) => x.remoteId === f.remoteId || norm(x.name) === norm(f.name))
+            if (match) { folderIdMap.set(f.id, match.id); continue }
+            try {
+              const created = await createFolderRemote(userId, f.name)
+              folders.push(created); folderIdMap.set(f.id, created.id)
+            } catch { folders.push(f); folderIdMap.set(f.id, f.id) }
+          }
+          const remap = (w: Workout): Workout => w.folderId && folderIdMap.has(w.folderId)
+            ? { ...w, folderId: folderIdMap.get(w.folderId) } : w
+          let workouts = mergeWorkouts(localNow.workouts.map(remap), mine)
+          let libraryFailed = false
+          for (const w of workouts.filter((x) => x.origin !== 'coach' && !x.remoteId)) {
+            try {
+              const remoteId = await saveWorkoutRemote(userId, w)
+              workouts = workouts.map((x) => x.id === w.id ? { ...x, remoteId } : x)
+            } catch { libraryFailed = true }
+          }
+          if (!alive) return
+          if (libraryFailed) setToast('Parte da biblioteca ficou só neste aparelho. ' +
+            'Confira a conexão e a migração supabase/migracao-biblioteca.sql.')
+          setState((st) => ({ ...st, folders,
+            workouts: mergeWorkouts(st.workouts.map(remap), workouts),
+            exercises: ensureExercises(st.exercises, workouts) }))
         } else {
           const [coach, received] = await Promise.all([fetchMyCoach(userId), fetchReceivedWorkouts(userId)])
           if (!alive) return
@@ -197,26 +263,161 @@ export default function App() {
     setActiveWorkout(null); setTab('evolucao')
   }
 
-  function saveWorkout(w: Workout, newEx: Exercise[]) {
+  async function saveWorkout(w: Workout, newEx: Exercise[]) {
+    const saved: Workout = editing
+      ? { ...w, id: editing.id, remoteId: editing.remoteId,
+          createdAt: editing.createdAt ?? w.createdAt }
+      : { ...w, createdAt: w.createdAt ?? new Date().toISOString() }
     setState((st) => ({
       ...st,
-      workouts: editing ? st.workouts.map((x) => x.id === editing.id ? { ...w, id: x.id, remoteId: x.remoteId } : x)
-        : [...st.workouts, w],
+      workouts: editing ? st.workouts.map((x) => x.id === editing.id ? saved : x)
+        : [...st.workouts, saved],
       exercises: [...st.exercises, ...newEx.filter((e) => !st.exercises.some((x) => x.id === e.id))],
     }))
-    const saved = editing ? { ...w, id: editing.id, remoteId: editing.remoteId } : w
     setCreating(false); setEditing(null)
+    // Coach/admin: o treino entra na biblioteca da conta na hora (não só
+    // quando envia para aluno), para aparecer igual nos outros aparelhos.
+    if (userId && profile && canLibrary && saved.origin !== 'coach') {
+      try {
+        const remoteId = await saveWorkoutRemote(userId, saved)
+        saved.remoteId = remoteId
+        setState((st) => ({ ...st, workouts: st.workouts.map((x) =>
+          x.id === saved.id ? { ...x, remoteId } : x) }))
+      } catch (e) {
+        setToast(e instanceof Error ? e.message
+          : 'Treino salvo neste aparelho; não consegui sincronizar com a conta.')
+      }
+    }
     if (isCoach && userId) { setSending(saved); setToast(editing ? 'Treino atualizado!' : 'Treino criado! Agora escolha os alunos.') }
     else { setTab('treinos'); setToast(editing ? 'Treino atualizado!' : 'Treino criado!') }
   }
 
+  /** Atualiza pasta/etiquetas de um treino da biblioteca e sincroniza. */
+  async function updateWorkoutLibrary(w: Workout, patch: Partial<Workout>) {
+    const updated = { ...w, ...patch }
+    setState((st) => ({ ...st, workouts: st.workouts.map((x) => x.id === w.id ? updated : x) }))
+    if (userId && profile && canLibrary && updated.origin !== 'coach') {
+      try {
+        const remoteId = await saveWorkoutRemote(userId, updated)
+        if (remoteId !== updated.remoteId)
+          setState((st) => ({ ...st, workouts: st.workouts.map((x) =>
+            x.id === w.id ? { ...x, remoteId } : x) }))
+      } catch (e) {
+        setToast(e instanceof Error ? e.message : 'Não consegui sincronizar a biblioteca.')
+      }
+    }
+  }
+
+  async function duplicateWorkout(w: Workout) {
+    const copy: Workout = { ...w, id: uid(), remoteId: undefined,
+      name: w.name + ' (cópia)', createdAt: new Date().toISOString(),
+      items: w.items.map((i) => ({ ...i })), tags: [...(w.tags ?? [])] }
+    setState((st) => ({ ...st, workouts: [...st.workouts, copy] }))
+    setToast(`"${copy.name}" criado na biblioteca.`)
+    if (userId && profile && canLibrary) {
+      try {
+        const remoteId = await saveWorkoutRemote(userId, copy)
+        setState((st) => ({ ...st, workouts: st.workouts.map((x) =>
+          x.id === copy.id ? { ...x, remoteId } : x) }))
+      } catch { setToast('Cópia criada neste aparelho; não consegui sincronizar.') }
+    }
+  }
+
+  async function removeWorkout(w: Workout) {
+    setState((st) => ({ ...st, workouts: st.workouts.filter((x) => x.id !== w.id) }))
+    if (userId && w.remoteId && w.origin !== 'coach') {
+      try { await deleteWorkoutRemote(userId, w.remoteId) }
+      catch { setToast('Treino excluído aqui, mas não consegui excluir da conta.') }
+    }
+  }
+
+  async function createFolder(name: string) {
+    const clean = name.trim(); if (!clean) return
+    if (state.folders.some((f) => norm(f.name) === norm(clean))) {
+      setToast('Já existe uma pasta com esse nome.'); return
+    }
+    let folder: WorkoutFolder = { id: uid(), name: clean }
+    if (userId && profile && canLibrary) {
+      try { folder = await createFolderRemote(userId, clean) }
+      catch (e) { setToast(e instanceof Error ? e.message : 'Pasta criada só neste aparelho.') }
+    }
+    setState((st) => ({ ...st, folders: [...st.folders, folder] }))
+    setToast(`Pasta "${clean}" criada.`)
+  }
+
+  async function renameFolder(folder: WorkoutFolder, name: string) {
+    const clean = name.trim(); if (!clean || clean === folder.name) return
+    setState((st) => ({ ...st, folders: st.folders.map((f) =>
+      f.id === folder.id ? { ...f, name: clean } : f) }))
+    if (userId && profile && canLibrary) {
+      try { await renameFolderRemote(userId, folder, clean) }
+      catch (e) { setToast(e instanceof Error ? e.message : 'Não consegui sincronizar a pasta.') }
+    }
+  }
+
+  async function deleteFolder(folder: WorkoutFolder) {
+    // Excluir pasta não apaga treinos: eles voltam para "Sem pasta".
+    setState((st) => ({ ...st,
+      folders: st.folders.filter((f) => f.id !== folder.id),
+      workouts: st.workouts.map((w) => w.folderId === folder.id ? { ...w, folderId: null } : w) }))
+    if (userId && profile && canLibrary) {
+      try { await deleteFolderRemote(userId, folder) }
+      catch (e) { setToast(e instanceof Error ? e.message : 'Não consegui sincronizar a pasta.') }
+    }
+    setToast(`Pasta "${folder.name}" excluída. Os treinos ficaram sem pasta.`)
+  }
+
+  /**
+   * Treinos padrão da planilha M10, só na biblioteca do admin.
+   * Idempotente por nome: rodar de novo não duplica, só completa
+   * pasta e etiquetas do que já existe.
+   */
+  async function seedM10() {
+    if (!profile?.isAdmin || !userId) return
+    let folders = [...state.folders]
+    let folder = folders.find((f) => norm(f.name) === norm(M10_FOLDER))
+    if (!folder) {
+      try { folder = await createFolderRemote(userId, M10_FOLDER) }
+      catch { folder = { id: uid(), name: M10_FOLDER } }
+      folders = [...folders, folder]
+    }
+    const exercises = [...state.exercises,
+      ...M10_EXTRA_EXERCISES.filter((e) => !state.exercises.some((x) => x.id === e.id))]
+    let workouts = [...state.workouts]
+    let created = 0
+    for (const seed of M10_WORKOUTS) {
+      const existing = workouts.find((w) => w.origin !== 'coach' && norm(w.name) === norm(seed.workout.name))
+      const base: Workout = existing
+        ? { ...existing, folderId: folder.id,
+            tags: [...new Set([...(existing.tags ?? []), ...seed.tags])] }
+        : { ...seed.workout, id: uid(), folderId: folder.id, tags: [...seed.tags],
+            items: seed.workout.items.map((i) => ({ ...i })),
+            createdAt: new Date().toISOString() }
+      try { base.remoteId = await saveWorkoutRemote(userId, base) }
+      catch { /* fica local; o aviso abaixo cobre */ }
+      workouts = existing
+        ? workouts.map((w) => w.id === existing.id ? base : w)
+        : [...workouts, base]
+      if (!existing) created++
+    }
+    setState((st) => ({ ...st, folders, exercises, workouts }))
+    setTab('treinos')
+    setToast(created
+      ? `${created} treino(s) padrão da planilha M10 criados na sua biblioteca.`
+      : 'Os treinos da planilha M10 já estavam na sua biblioteca.')
+  }
+
   async function handleSignOut() {
+    if (userId) await removePushFromAccount(userId)
     await signOut().catch(() => {})
     setUserId(null); setProfile(null); setStudents([]); setMyCoach(null); setTab('inicio')
     setDemo(false); localStorage.removeItem('ritmo-demo')
     setAuthMode('entrar'); setShowAuth(true)
-    setState((st) => ({ ...st, workouts: st.workouts.filter((w) => w.origin !== 'coach'),
-      person: emptyPerson(), measurements: [] }))
+    // Biblioteca da conta (pastas e treinos sincronizados, incluindo os
+    // padrão do admin) não fica visível para a próxima pessoa no aparelho.
+    setState((st) => ({ ...st,
+      workouts: st.workouts.filter((w) => w.origin !== 'coach' && !w.remoteId),
+      folders: [], person: emptyPerson(), measurements: [] }))
     setToast('Você saiu da conta.')
   }
 
@@ -247,6 +448,7 @@ export default function App() {
           authorRole: 'aluno', text, workoutId: workout?.remoteId,
           workoutName: workout?.name, exerciseName })
         setState((st) => ({ ...st, notes: [{ ...note, sent: true }, ...st.notes] }))
+        void notify('observacao', [coachId], { text })
         setToast('Observação enviada para seu coach! 📩'); return
       } catch { /* cai para guardar no aparelho */ }
     }
@@ -305,8 +507,9 @@ export default function App() {
               }}
               onCancel={() => { setSending(null); setTab('treinos') }} />
           : creating || editing
-          ? <CreateWorkout state={state} initial={editing ?? undefined}
-              onCancel={() => { setCreating(false); setEditing(null) }} onSave={saveWorkout} />
+          ? <CreateWorkout state={state} initial={editing ?? undefined} canLibrary={canLibrary}
+              onCancel={() => { setCreating(false); setEditing(null) }}
+              onSave={(w, ex) => void saveWorkout(w, ex)} />
           : <>
               {tab === 'inicio' && <Home state={state} week={week} go={setTab}
                 start={setActiveWorkout} create={() => setCreating(true)}
@@ -331,14 +534,24 @@ export default function App() {
                         x.id === n.id ? { ...x, sent: true } : x) }))
                     } catch { /* tenta de novo depois */ }
                   }
+                  if (coach && state.notes.some((x) => !x.sent))
+                    void notify('observacao', [coach.id],
+                      { text: state.notes.find((x) => !x.sent)?.text })
                   const received = await fetchReceivedWorkouts(userId)
                   setState((st) => ({ ...st, workouts: mergeWorkouts(st.workouts, received),
                     exercises: ensureExercises(st.exercises, received) }))
                 } }} />}
               {tab === 'treinos' && <Workouts state={state} start={setActiveWorkout} create={() => setCreating(true)}
-                isCoach={isCoach} profile={profile} myCoach={myCoach} edit={setEditing} send={setSending}
+                isCoach={isCoach} canLibrary={canLibrary} profile={profile} myCoach={myCoach}
+                edit={setEditing} send={setSending}
                 onNote={(text, w, exerciseName) => void addNote(text, w, exerciseName)}
-                remove={(id) => setState((st) => ({ ...st, workouts: st.workouts.filter((w) => w.id !== id) }))} />}
+                remove={(w) => void removeWorkout(w)}
+                duplicate={(w) => void duplicateWorkout(w)}
+                updateLibrary={(w, patch) => void updateWorkoutLibrary(w, patch)}
+                createFolder={(name) => void createFolder(name)}
+                renameFolder={(f, name) => void renameFolder(f, name)}
+                deleteFolder={(f) => void deleteFolder(f)}
+                seedM10={profile?.isAdmin ? () => void seedM10() : undefined} />}
               {tab === 'exercicios' && <Exercises state={state}
                 add={(e) => setState((st) => ({ ...st, exercises: [...st.exercises, e] }))} />}
               {tab === 'evolucao' && <Evolution state={state} week={week} />}
@@ -349,12 +562,12 @@ export default function App() {
                 edit={setEditing} send={setSending}
                 assignments={coachAssignments} setAssignments={setCoachAssignments} />}
               {tab === 'admin' && profile?.isAdmin && userId &&
-                <Admin myId={userId} toast={setToast} />}
+                <Admin myId={userId} toast={setToast} seedM10={() => void seedM10()} />}
               {tab === 'perfil' && <ProfileScreen state={state} setState={setState}
                 profile={profile} userId={userId} toast={setToast}
                 onProfileName={(name) => setProfile((pr) => pr ? { ...pr, name } : pr)} />}
               {tab === 'ajustes' && <Settings state={state} setState={setState} toast={setToast}
-                profile={profile} myCoach={myCoach} demo={demo}
+                profile={profile} userId={userId} myCoach={myCoach} demo={demo}
                 signOut={handleSignOut}
                 enterAccount={(mode) => void enterAccount(mode)} />}
             </>}
@@ -375,7 +588,7 @@ export default function App() {
 
 
 /* ---------------- Administrador ---------------- */
-function Admin({ myId, toast }: { myId: string; toast: (t: string) => void }) {
+function Admin({ myId, toast, seedM10 }: { myId: string; toast: (t: string) => void; seedM10: () => void }) {
   const [data, setData] = useState<AdminOverview | null>(null)
   const [error, setError] = useState('')
   const [confirm, setConfirm] = useState<{ user: AdminUser; action: string } | null>(null)
@@ -400,6 +613,15 @@ function Admin({ myId, toast }: { myId: string; toast: (t: string) => void }) {
   ]
   return <>
     <h1>Admin 🛡️</h1>
+    <div className="card">
+      <h2>Treinos padrão da planilha M10</h2>
+      <p className="muted">Cria Força 1, Força 2, os três condicionamentos e
+        Acessórios e core na pasta “Planilha M10” da sua biblioteca. Só você
+        vê; outro coach ou aluno só recebe se você enviar. Rodar de novo não
+        duplica.</p>
+      <button className="primary big" onClick={seedM10}>
+        Criar treinos padrão da planilha M10</button>
+    </div>
     <div className="card">
       <h2>Visão geral</h2>
       <div className="grid2">
@@ -603,6 +825,7 @@ function SendWorkout({ workout, coachId, students, refreshStudents, onDone, onCa
     setBusy(true); setError('')
     try {
       const remoteId = await sendWorkoutToStudents(coachId, workout, chosen, blockStart)
+      if (chosen.length) void notify('treino', chosen, { workoutName: workout.name })
       onDone(remoteId, chosen.length)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Não consegui enviar. Tente de novo.')
@@ -922,6 +1145,7 @@ function StudentDetail({ student, coachId, state, assignments, renew, edit, send
         onSend={async (text) => {
           const msg = await postComment({ coachId, studentId: student.id,
             authorId: coachId, authorRole: 'coach', text })
+          void notify('recado', [student.id], { text })
           setComments([msg, ...comments]); toast('Comentário enviado para o aluno! 📩')
         }} />
 
@@ -1186,16 +1410,129 @@ function Hub({ state, week, go }: { state: AppState; week: number; go: (t: Tab) 
   </>
 }
 
-/* ---------------- Treinos ---------------- */
-function Workouts({ state, start, create, remove, isCoach, profile, myCoach, edit, send, onNote }: {
-  state: AppState; start: (w: Workout) => void; create: () => void; remove: (id: string) => void
-  isCoach: boolean; profile: Profile | null; myCoach: { id: string; name: string } | null
+/* ---------------- Treinos (biblioteca do coach/admin) ---------------- */
+function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, myCoach,
+  edit, send, onNote, duplicate, updateLibrary, createFolder, renameFolder,
+  deleteFolder, seedM10 }: {
+  state: AppState; start: (w: Workout) => void; create: () => void
+  remove: (w: Workout) => void; isCoach: boolean; canLibrary: boolean
+  profile: Profile | null; myCoach: { id: string; name: string } | null
   edit: (w: Workout) => void; send: (w: Workout) => void
   onNote: (text: string, w: Workout, exerciseName?: string) => void
+  duplicate: (w: Workout) => void
+  updateLibrary: (w: Workout, patch: Partial<Workout>) => void
+  createFolder: (name: string) => void
+  renameFolder: (f: WorkoutFolder, name: string) => void
+  deleteFolder: (f: WorkoutFolder) => void
+  seedM10?: () => void
 }) {
+  const [q, setQ] = useState('')
+  const [kindFilter, setKindFilter] = useState<'todos' | WorkoutKind>('todos')
+  const [folderFilter, setFolderFilter] = useState<string>('todas')
+  const [tagFilter, setTagFilter] = useState<string>('todas')
+  const [sort, setSort] = useState<'recentes' | 'nome'>('recentes')
+  const [newFolder, setNewFolder] = useState('')
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
+  const [tagDraft, setTagDraft] = useState<Record<string, string>>({})
+
+  const allTags = [...new Set(state.workouts.flatMap((w) => w.tags ?? []))]
+    .sort((a, b) => a.localeCompare(b, 'pt-BR'))
+  const folderName = (w: Workout) =>
+    state.folders.find((f) => f.id === w.folderId)?.name
+  const visible = !canLibrary ? state.workouts : state.workouts
+    .filter((w) => norm(w.name).includes(norm(q)))
+    .filter((w) => kindFilter === 'todos' || (w.kind ?? 'forca') === kindFilter)
+    .filter((w) => folderFilter === 'todas'
+      || (folderFilter === 'sem' ? !w.folderId : w.folderId === folderFilter))
+    .filter((w) => tagFilter === 'todas' || (w.tags ?? []).includes(tagFilter))
+    .sort((a, b) => sort === 'nome'
+      ? a.name.localeCompare(b.name, 'pt-BR')
+      : (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))
+
+  const addTag = (w: Workout) => {
+    const tag = (tagDraft[w.id] ?? '').trim().toLowerCase()
+    if (!tag) return
+    if (!(w.tags ?? []).includes(tag))
+      updateLibrary(w, { tags: [...(w.tags ?? []), tag] })
+    setTagDraft({ ...tagDraft, [w.id]: '' })
+  }
+
   return (
     <section>
-      <h1>Seus treinos</h1>
+      <h1>{canLibrary ? 'Biblioteca de treinos' : 'Seus treinos'}</h1>
+      {seedM10 && <div className="card">
+        <h2>Treinos padrão da planilha M10</h2>
+        <p className="muted">Só você, administrador, vê esses treinos. Outro
+          coach ou aluno só recebe se você enviar.</p>
+        <button className="ghost big" onClick={seedM10}>
+          Criar treinos padrão da planilha M10</button>
+      </div>}
+      {canLibrary && <>
+        <input className="search" placeholder="Buscar treino pelo nome…"
+          value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="chips">
+          {([['todos', 'Todos'], ['forca', '💪 Força'],
+             ['condicionamento', '🫀 Só condicionamento']] as const).map(([v, label]) => (
+            <button key={v} className={kindFilter === v ? 'chip on' : 'chip'}
+              onClick={() => setKindFilter(v)}>{label}</button>))}
+        </div>
+        <div className="chips">
+          <button className={folderFilter === 'todas' ? 'chip on' : 'chip'}
+            onClick={() => setFolderFilter('todas')}>📁 Todas as pastas</button>
+          <button className={folderFilter === 'sem' ? 'chip on' : 'chip'}
+            onClick={() => setFolderFilter('sem')}>Sem pasta</button>
+          {state.folders.map((f) => (
+            <button key={f.id} className={folderFilter === f.id ? 'chip on' : 'chip'}
+              onClick={() => setFolderFilter(f.id)}>📁 {f.name}</button>))}
+        </div>
+        {allTags.length > 0 && <div className="chips">
+          <button className={tagFilter === 'todas' ? 'chip on' : 'chip'}
+            onClick={() => setTagFilter('todas')}>🏷️ Todas as etiquetas</button>
+          {allTags.map((t) => (
+            <button key={t} className={tagFilter === t ? 'chip on' : 'chip'}
+              onClick={() => setTagFilter(t)}>🏷️ {t}</button>))}
+        </div>}
+        <label className="field">Ordenar por
+          <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
+            <option value="recentes">Mais recentes</option>
+            <option value="nome">Nome (A–Z)</option>
+          </select></label>
+        <div className="card">
+          <h2>📁 Pastas</h2>
+          {state.folders.map((f) => (
+            <div className="line" key={f.id}>
+              {renaming?.id === f.id ? <div className="row gap wrap">
+                  <input className="grow" value={renaming.name} autoFocus
+                    onChange={(e) => setRenaming({ id: f.id, name: e.target.value })} />
+                  <button className="primary" onClick={() => {
+                    renameFolder(f, renaming.name); setRenaming(null) }}>Salvar</button>
+                  <button className="ghost" onClick={() => setRenaming(null)}>Cancelar</button>
+                </div>
+              : <div className="row between gap wrap">
+                  <span><b>{f.name}</b> <span className="muted small">
+                    · {state.workouts.filter((w) => w.folderId === f.id).length} treino(s)</span></span>
+                  <span className="row gap">
+                    <button className="ghost" onClick={() => setRenaming({ id: f.id, name: f.name })}>
+                      Renomear</button>
+                    <button className="ghost danger" onClick={() =>
+                      confirm(`Excluir a pasta "${f.name}"? Os treinos dela não são apagados, ficam sem pasta.`)
+                        && deleteFolder(f)}>Excluir</button>
+                  </span>
+                </div>}
+            </div>
+          ))}
+          {!state.folders.length && <p className="muted">Nenhuma pasta ainda.
+            Crie pastas como “Força”, “Iniciantes” ou “Hyrox” para achar o
+            treino rápido na hora de enviar.</p>}
+          <div className="row gap" style={{ marginTop: 10 }}>
+            <input className="grow" placeholder="Nome da nova pasta"
+              value={newFolder} onChange={(e) => setNewFolder(e.target.value)} />
+            <button className="primary" disabled={!newFolder.trim()} onClick={() => {
+              createFolder(newFolder); setNewFolder('') }}>+ Pasta</button>
+          </div>
+        </div>
+        <p className="muted small">{visible.length} de {state.workouts.length} treino(s)</p>
+      </>}
       {!state.workouts.length && <div className="card">
         <h2>Nenhum treino ainda</h2>
         {profile?.role === 'aluno' && myCoach
@@ -1210,14 +1547,21 @@ function Workouts({ state, start, create, remove, isCoach, profile, myCoach, edi
           : <p className="muted">Crie seu primeiro treino. Os modelos prontos ajudam a montar em
               poucos toques.</p>}
       </div>}
-      {state.workouts.map((w) => (
+      {canLibrary && state.workouts.length > 0 && !visible.length &&
+        <div className="card"><p className="muted">Nenhum treino com esses
+          filtros. Limpe a busca ou troque a pasta/etiqueta.</p></div>}
+      {visible.map((w) => (
         <div className="card" key={w.id}>
           <div className="row between"><h2>{w.name}</h2>
-            <span className="row gap">
+            <span className="row gap wrap">
               {w.origin === 'coach' && <span className="badge coach">Do seu coach{w.coachName ? ` · ${w.coachName}` : ''}</span>}
               {isCond(w) && <span className="badge">Só condicionamento</span>}
               <span className="badge">{EFFORTS[w.effort].label}</span>
             </span></div>
+          {canLibrary && w.origin !== 'coach' && <p className="muted small">
+            {folderName(w) ? `📁 ${folderName(w)}` : 'Sem pasta'}
+            {(w.tags ?? []).length ? ` · ${(w.tags ?? []).map((t) => `🏷️ ${t}`).join(' ')}` : ''}
+          </p>}
           {blockLine(w) && <p className="muted small">{blockLine(w)}
             {expiryText(w.blockEnd) && <span className="warn"> · {expiryText(w.blockEnd)} — fale com seu coach</span>}</p>}
           <Blocks w={w} only={['warmup']} />
@@ -1232,11 +1576,40 @@ function Workouts({ state, start, create, remove, isCoach, profile, myCoach, edi
             <button className="primary grow" onClick={() => start(w)}>Começar</button>
             {isCoach && w.origin !== 'coach' &&
               <button className="ghost" onClick={() => send(w)}>Enviar p/ alunos</button>}
+            {canLibrary && w.origin !== 'coach' &&
+              <button className="ghost" onClick={() => duplicate(w)}>Duplicar</button>}
             {w.origin !== 'coach' &&
               <button className="ghost" onClick={() => edit(w)}>Editar</button>}
             {w.origin !== 'coach' &&
-              <button className="ghost danger" onClick={() => confirm(`Excluir o treino "${w.name}"?`) && remove(w.id)}>Excluir</button>}
+              <button className="ghost danger" onClick={() =>
+                confirm(`Excluir o treino "${w.name}"?` +
+                  (w.remoteId ? ' Ele sai da sua conta e dos alunos que receberam.' : ''))
+                  && remove(w)}>Excluir</button>}
           </div>
+          {canLibrary && w.origin !== 'coach' && <div className="library-tools">
+            <label className="field">Pasta
+              <select value={w.folderId ?? ''}
+                onChange={(e) => updateLibrary(w, { folderId: e.target.value || null })}>
+                <option value="">Sem pasta</option>
+                {state.folders.map((f) =>
+                  <option key={f.id} value={f.id}>{f.name}</option>)}
+              </select></label>
+            <div className="chips" style={{ marginBottom: 8 }}>
+              {(w.tags ?? []).map((t) => (
+                <button key={t} className="chip on" title="Toque para tirar a etiqueta"
+                  onClick={() => updateLibrary(w,
+                    { tags: (w.tags ?? []).filter((x) => x !== t) })}>
+                  🏷️ {t} ✕</button>))}
+            </div>
+            <div className="row gap">
+              <input className="grow" placeholder="Nova etiqueta (ex.: pernas)"
+                value={tagDraft[w.id] ?? ''}
+                onChange={(e) => setTagDraft({ ...tagDraft, [w.id]: e.target.value })}
+                onKeyDown={(e) => { if (e.key === 'Enter') addTag(w) }} />
+              <button className="ghost" disabled={!(tagDraft[w.id] ?? '').trim()}
+                onClick={() => addTag(w)}>+ Etiqueta</button>
+            </div>
+          </div>}
           {!isCoach && <NoteComposer label="✍️ Observação para o coach"
             placeholder="Ex.: senti o ombro no supino, posso trocar?"
             exercises={w.items.map((it) => state.exercises.find((e) => e.id === it.exerciseId)?.name ?? it.exerciseId)}
@@ -1300,9 +1673,9 @@ const BLOCK_EXAMPLES = {
   conditioning: 'Ex.: EMOM 20 min — min 1: 12 cal remo, min 2: 12 cal bike, min 3: 200m corrida, min 4: descanso. Ou 4 rounds de 15 cal ski + 15 burpee, descansando 2 min entre rounds.',
   accessories: 'Ex.: 3 sets de 10 strict toes-to-bar, 10 step down, 10 reverse GHD e máximo de flexões. Descanso de 60 a 90s no fim.',
 }
-function CreateWorkout({ state, onCancel, onSave, initial }: {
+function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
   state: AppState; onCancel: () => void; onSave: (w: Workout, newEx: Exercise[]) => void
-  initial?: Workout
+  initial?: Workout; canLibrary: boolean
 }) {
   const [kind, setKind] = useState<WorkoutKind>(initial?.kind ?? 'forca')
   const [step, setStep] = useState(0)
@@ -1313,6 +1686,8 @@ function CreateWorkout({ state, onCancel, onSave, initial }: {
   const [conditioning, setConditioning] = useState(initial?.conditioning ?? '')
   const [accessories, setAccessories] = useState(initial?.accessories ?? '')
   const [warmWarn, setWarmWarn] = useState(false)
+  const [folderId, setFolderId] = useState<string>(initial?.folderId ?? '')
+  const [tagsText, setTagsText] = useState((initial?.tags ?? []).join(', '))
   const [q, setQ] = useState(''); const [newEx, setNewEx] = useState<Exercise[]>([])
   const allEx = [...state.exercises, ...newEx]
   const exName = (id: string) => allEx.find((e) => e.id === id)?.name ?? id
@@ -1329,6 +1704,7 @@ function CreateWorkout({ state, onCancel, onSave, initial }: {
     if (src) {
       setKind(src.kind ?? 'forca'); setWarmup(src.warmup ?? '')
       setConditioning(src.conditioning ?? ''); setAccessories(src.accessories ?? '')
+      setFolderId(src.folderId ?? ''); setTagsText((src.tags ?? []).join(', '))
     }
     setStep(1)
   }
@@ -1341,6 +1717,11 @@ function CreateWorkout({ state, onCancel, onSave, initial }: {
     warmup: warmup.trim() || undefined,
     conditioning: conditioning.trim() || undefined,
     accessories: accessories.trim() || undefined,
+    folderId: canLibrary ? (folderId || null) : (initial?.folderId ?? null),
+    tags: canLibrary
+      ? [...new Set(tagsText.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean))]
+      : (initial?.tags ?? []),
+    createdAt: initial?.createdAt,
   })
   /** Aquecimento "obrigatório com jeitinho": avisa, mas deixa continuar. */
   const leaveBlocks = () => {
@@ -1493,6 +1874,17 @@ function CreateWorkout({ state, onCancel, onSave, initial }: {
               <b>{it.sets}×{it.target.replace(' reps', '')} · {it.restSec}s</b></li>))}</ul>}
           <Blocks w={draft()} only={['conditioning', 'accessories']} />
         </div>
+        {canLibrary && <div className="card">
+          <h2>📁 Biblioteca</h2>
+          <label className="field">Pasta
+            <select value={folderId} onChange={(e) => setFolderId(e.target.value)}>
+              <option value="">Sem pasta</option>
+              {state.folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+            </select></label>
+          <label className="field">Etiquetas (separadas por vírgula)
+            <input placeholder="Ex.: pernas, iniciante, 30 min" value={tagsText}
+              onChange={(e) => setTagsText(e.target.value)} /></label>
+        </div>}
         <Nav back={() => setStep(lastStep - 1)} nextLabel="Salvar treino"
           next={() => onSave(draft(), newEx)} />
       </>}
@@ -1571,7 +1963,7 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
       <p className="muted">Esforço esperado hoje: <b>{exp[0]}–{exp[1]} de 10</b> ({EFFORTS[workout.effort].label.toLowerCase()}).
         {isCond(workout)
           ? ' Siga os blocos abaixo e conclua com o esforço que você fez.'
-          : ' As cargas já vêm preenchidas com a última vez. Toque no número da série ao terminar: o descanso começa sozinho.'}</p>
+          : ' As cargas já vêm preenchidas com a última vez. Ao terminar cada série, toque no botão verde “Concluir série”: o descanso começa sozinho.'}</p>
       <Blocks w={workout} only={['warmup']} />
 
       {workout.items.map((it) => (
@@ -1582,15 +1974,29 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
             placeholder={`Algo sobre ${exName(it.exerciseId)}? Dor, dúvida, troca…`}
             onSend={(text) => onNote(text, exName(it.exerciseId))} />
           {sets.map((s, idx) => s.exerciseId !== it.exerciseId ? null : (
-            <div className={s.done ? 'setrow done' : 'setrow'} key={idx}>
-              <button className="setnum" onClick={() => toggleDone(idx)} aria-label={`Série ${s.setIndex + 1}`}>
-                {s.done ? '✓' : s.setIndex + 1}</button>
-              <input inputMode="decimal" placeholder="Resultado" value={s.result}
-                onChange={(e) => patch(idx, { result: e.target.value })} />
-              <input inputMode="decimal" placeholder="Carga (kg)" value={s.load}
-                onChange={(e) => patch(idx, { load: e.target.value })} />
+            <div key={idx}>
+              <div className={s.done ? 'setrow done' : 'setrow'}>
+                <button className="setnum" onClick={() => toggleDone(idx)}
+                  aria-label={s.done ? `Desfazer série ${s.setIndex + 1}` : `Concluir série ${s.setIndex + 1}`}>
+                  {s.done ? '✓' : s.setIndex + 1}</button>
+                <input inputMode="decimal" placeholder="Resultado" value={s.result}
+                  onChange={(e) => patch(idx, { result: e.target.value })} />
+                <input inputMode="decimal" placeholder="Carga (kg)" value={s.load}
+                  onChange={(e) => patch(idx, { load: e.target.value })} />
+              </div>
+              <button className={s.done ? 'conclude-set done' : 'conclude-set'}
+                onClick={() => toggleDone(idx)}>
+                {s.done ? '✓ Série concluída — tocar para desfazer'
+                  : `Concluir série ${s.setIndex + 1}`}</button>
             </div>
           ))}
+          {sets.filter((x) => x.exerciseId === it.exerciseId).every((x) => x.done) && (() => {
+            const pos = workout.items.findIndex((x) => x.exerciseId === it.exerciseId)
+            const next = workout.items[pos + 1]
+            return <p className="next-step">{next
+              ? `✅ Exercício concluído. Próximo: ${exName(next.exerciseId)} ↓`
+              : '✅ Último exercício concluído. Agora é só marcar o esforço abaixo e finalizar o treino.'}</p>
+          })()}
         </div>
       ))}
 
@@ -1743,9 +2149,10 @@ function Prs({ state }: { state: AppState }) {
 }
 
 /* ---------------- Ajustes ---------------- */
-function Settings({ state, setState, toast, profile, myCoach, demo, signOut, enterAccount }: {
+function Settings({ state, setState, toast, profile, userId, myCoach, demo, signOut, enterAccount }: {
   state: AppState; setState: React.Dispatch<React.SetStateAction<AppState>>; toast: (s: string) => void
-  profile: Profile | null; myCoach: { id: string; name: string } | null; demo: boolean
+  profile: Profile | null; userId: string | null
+  myCoach: { id: string; name: string } | null; demo: boolean
   signOut: () => Promise<void>; enterAccount: (mode: 'entrar' | 'criar') => void
 }) {
   const [stars, setStars] = useState(5); const [text, setText] = useState('')
@@ -1778,6 +2185,7 @@ function Settings({ state, setState, toast, profile, myCoach, demo, signOut, ent
             (Supabase) for conectado — o passo a passo está no README do projeto.</p>
         </>}
       </div>
+      <Notifications profile={profile} userId={userId} toast={toast} />
       <div className="card">
         <h2>Aparência</h2>
         <div className="chips">
@@ -1822,6 +2230,116 @@ function Settings({ state, setState, toast, profile, myCoach, demo, signOut, ent
         }}>Apagar dados e começar do zero</button>
       </div>
     </section>
+  )
+}
+
+/* ---------------- Ajustes: notificações ---------------- */
+const DAY_LABELS: [number, string][] = [
+  [1, 'Seg'], [2, 'Ter'], [3, 'Qua'], [4, 'Qui'], [5, 'Sex'], [6, 'Sáb'], [0, 'Dom'],
+]
+function Notifications({ profile, userId, toast }: {
+  profile: Profile | null; userId: string | null; toast: (s: string) => void
+}) {
+  const [state, setState] = useState<PushState | 'loading'>('loading')
+  const [busy, setBusy] = useState(false)
+  const [reminder, setReminder] = useState<ReminderPrefs>(defaultReminder())
+  const [reminderLoaded, setReminderLoaded] = useState(false)
+
+  useEffect(() => { void pushState().then(setState).catch(() => setState('off')) }, [])
+  useEffect(() => {
+    if (!userId) return
+    void fetchReminder(userId)
+      .then((r) => { setReminder(r); setReminderLoaded(true) })
+      .catch(() => setReminderLoaded(true))
+  }, [userId])
+
+  async function toggle(on: boolean) {
+    if (!userId) return
+    setBusy(true)
+    try {
+      if (on) { await enablePush(userId); setState('on'); toast('Notificações ativadas neste aparelho! 🔔') }
+      else { await disablePush(userId); setState('off'); toast('Notificações desativadas neste aparelho.') }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Não consegui mudar as notificações.')
+      setState(await pushState().catch(() => 'off' as PushState))
+    }
+    setBusy(false)
+  }
+
+  async function saveReminderPrefs(next: ReminderPrefs) {
+    setReminder(next)
+    if (!userId || !reminderLoaded) return
+    try { await saveReminder(userId, next); toast('Lembrete salvo! ⏰') }
+    catch (e) { toast(e instanceof Error ? e.message : 'Não consegui salvar o lembrete.') }
+  }
+
+  return (
+    <div className="card">
+      <h2>🔔 Notificações</h2>
+      {!profile || !userId ? (
+        <p className="muted">Com conta, o Ritmo avisa neste aparelho quando
+          {profile?.role === 'coach' ? ' um aluno manda observação' : ' seu coach envia treino ou recado'}.
+          No modo demonstração não há notificações.</p>
+      ) : state === 'unsupported' ? (
+        <p className="muted">{isIOS() && !isStandalone()
+          ? <>No iPhone, notificação só funciona com o Ritmo <b>instalado na
+              tela inicial</b> (botão Compartilhar → <b>Adicionar à Tela de
+              Início</b>) e iOS atualizado. Instale, abra pelo ícone e volte
+              aqui para ativar.</>
+          : 'Este navegador não suporta notificações do Ritmo. No celular, use o Chrome (Android) ou instale na tela inicial (iPhone).'}</p>
+      ) : state === 'denied' ? (
+        <p className="muted">As notificações estão <b>bloqueadas</b> para o
+          Ritmo neste aparelho. Libere nas configurações do aparelho
+          (Notificações → Ritmo) e volte aqui.</p>
+      ) : <>
+        <p className="muted">{profile.role === 'coach'
+          ? 'Avise-me quando um aluno mandar uma observação.'
+          : 'Avise-me quando meu coach enviar treino ou recado.'}
+          {isIOS() && !isStandalone()
+            ? ' No iPhone, instale o Ritmo na tela inicial para receber.'
+            : ''}</p>
+        {state === 'on' ? <>
+          <p><b>Ativadas neste aparelho ✅</b></p>
+          <div className="row gap wrap">
+            <button className="ghost" disabled={busy}
+              onClick={() => void notify('teste', [userId])
+                .then(() => toast('Teste enviado! Deve chegar em instantes.'))}>
+              Enviar notificação de teste</button>
+            <button className="ghost danger" disabled={busy}
+              onClick={() => void toggle(false)}>Desativar neste aparelho</button>
+          </div>
+        </> : (
+          <button className="primary big" disabled={busy || state === 'loading'}
+            onClick={() => void toggle(true)}>
+            {busy ? 'Ativando…' : 'Ativar notificações neste aparelho'}</button>
+        )}
+        <h2 style={{ marginTop: 18 }}>⏰ Lembrete de hora de treinar</h2>
+        <label className="row between line check">
+          <span>Lembrar de treinar</span>
+          <input type="checkbox" checked={reminder.enabled}
+            onChange={(e) => void saveReminderPrefs({ ...reminder, enabled: e.target.checked })} />
+        </label>
+        {reminder.enabled && <>
+          <label className="field">Horário
+            <input type="time" value={reminder.time}
+              onChange={(e) => setReminder({ ...reminder, time: e.target.value })}
+              onBlur={() => void saveReminderPrefs(reminder)} /></label>
+          <div className="chips">
+            {DAY_LABELS.map(([day, label]) => (
+              <button key={day} className={reminder.days.includes(day) ? 'chip on' : 'chip'}
+                onClick={() => void saveReminderPrefs({ ...reminder,
+                  days: reminder.days.includes(day)
+                    ? reminder.days.filter((d) => d !== day)
+                    : [...reminder.days, day].sort() })}>{label}</button>))}
+          </div>
+          <p className="muted small">O lembrete chega neste aparelho (e nos
+            outros onde você ativar) perto do horário escolhido, nos dias
+            marcados. {state !== 'on'
+              ? 'Ative as notificações acima para ele tocar.'
+              : ''}</p>
+        </>}
+      </>}
+    </div>
   )
 }
 

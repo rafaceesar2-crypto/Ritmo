@@ -16,6 +16,8 @@
 --   sessions       treinos registrados (série a série) por cada pessoa.
 --   feedback       opiniões enviadas pela tela de Ajustes.
 --   measurements   avaliações de medidas em cm, por data.
+--   workout_folders pastas da biblioteca do coach/admin; workouts
+--                  também guarda folder_id e tags (etiquetas).
 --   workouts também guarda tipo (forca/condicionamento) e os blocos
 --   Aquecimento/Condicionamento/Acessórios; profiles guarda foto,
 --   nascimento, peso e altura da aba Perfil.
@@ -734,6 +736,159 @@ grant usage on schema public to authenticated;
 revoke all on table public.measurements from public, anon, authenticated;
 -- measurements: dono cria/edita/exclui as suas; coach/admin leem (RLS decide).
 grant select, insert, update, delete on public.measurements to authenticated;
+
+-- ---------------------------------------------------------------------
+-- Biblioteca de treinos do coach/admin: pastas e etiquetas
+-- (quem já tinha rodado as versões anteriores pode rodar só o arquivo
+--  supabase/migracao-biblioteca.sql; aqui vai o mesmo conteúdo.
+--  Biblioteca é do coach e do administrador; aluno cria treino simples,
+--  sem categorizar. Cada um só vê as próprias pastas/etiquetas, e os
+--  treinos padrão da planilha M10 são treinos da conta do admin, que
+--  só ele vê até enviar para um aluno vinculado.)
+-- ---------------------------------------------------------------------
+-- 1. Pastas da biblioteca ----------------------------------------------
+create table if not exists public.workout_folders (
+  id         uuid primary key default gen_random_uuid(),
+  owner_id   uuid not null references public.profiles (id) on delete cascade,
+  name       text not null check (char_length(trim(name)) > 0),
+  created_at timestamptz not null default now()
+);
+
+-- Uma pasta de cada nome por dono (sem diferenciar maiúsculas).
+create unique index if not exists idx_workout_folders_owner_name
+  on public.workout_folders (owner_id, lower(name));
+create index if not exists idx_workout_folders_owner
+  on public.workout_folders (owner_id);
+
+-- 2. Quem pode ter biblioteca: coach ou administrador ------------------
+-- security definer para a regra não consultar profiles "por dentro"
+-- das políticas de profiles (evita recursão entre regras).
+create or replace function public.is_coach_or_admin()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and (role = 'coach' or is_admin)
+  );
+$$;
+
+-- A pasta é minha? (para o treino só entrar em pasta do próprio dono)
+create or replace function public.is_my_folder(p_folder uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.workout_folders
+    where id = p_folder and owner_id = auth.uid()
+  );
+$$;
+
+revoke all on function public.is_coach_or_admin() from public, anon;
+grant execute on function public.is_coach_or_admin() to authenticated;
+revoke all on function public.is_my_folder(uuid) from public, anon;
+grant execute on function public.is_my_folder(uuid) to authenticated;
+
+alter table public.workout_folders enable row level security;
+
+-- Dono (coach ou admin) gerencia só as próprias pastas. Sem leitura
+-- geral do admin aqui de propósito: a biblioteca de cada coach é dele.
+drop policy if exists workout_folders_own_all on public.workout_folders;
+create policy workout_folders_own_all on public.workout_folders
+  for all to authenticated
+  using (owner_id = auth.uid() and public.is_coach_or_admin())
+  with check (owner_id = auth.uid() and public.is_coach_or_admin());
+
+-- 3. Pasta e etiquetas no treino ----------------------------------------
+alter table public.workouts
+  add column if not exists folder_id uuid
+    references public.workout_folders (id) on delete set null;
+alter table public.workouts
+  add column if not exists tags text[] not null default '{}';
+
+create index if not exists idx_workouts_folder on public.workouts (folder_id);
+create index if not exists idx_workouts_tags on public.workouts using gin (tags);
+
+-- Treino só entra em pasta do próprio dono. As demais regras de
+-- workouts continuam: dono gerencia os dele, aluno lê os enviados
+-- para ele, admin lê tudo para a visão geral.
+drop policy if exists workouts_coach_all on public.workouts;
+create policy workouts_coach_all on public.workouts for all to authenticated
+  using (coach_id = auth.uid())
+  with check (
+    coach_id = auth.uid()
+    and (folder_id is null or public.is_my_folder(folder_id))
+  );
+
+-- 4. Permissões (GRANTs), no padrão da migracao-permissoes -------------
+grant usage on schema public to authenticated;
+
+revoke all on table public.workout_folders from public, anon, authenticated;
+-- workout_folders: dono cria/renomeia/exclui as suas (RLS decide).
+grant select, insert, update, delete on public.workout_folders to authenticated;
+
+
+-- =====================================================================
+-- Notificações no celular (Web Push) — mesmo conteúdo de
+-- supabase/migracao-notificacoes.sql; aqui vai junto para instalação nova.
+-- O passo opcional do pg_cron (lembrete a cada 15 min) está comentado
+-- no fim da migração; descomente lá trocando o segredo.
+-- =====================================================================
+
+-- 1. Aparelhos inscritos para receber notificação ----------------------
+create table if not exists public.push_subscriptions (
+  id         uuid primary key default gen_random_uuid(),
+  user_id    uuid not null references public.profiles (id) on delete cascade,
+  endpoint   text not null unique,
+  p256dh     text not null,
+  auth       text not null,
+  user_agent text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists idx_push_subscriptions_user
+  on public.push_subscriptions (user_id);
+
+alter table public.push_subscriptions enable row level security;
+
+drop policy if exists push_subscriptions_own_all on public.push_subscriptions;
+create policy push_subscriptions_own_all on public.push_subscriptions
+  for all to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+-- 2. Preferências do lembrete de hora de treinar ------------------------
+-- reminder_days: dias da semana, 0 = domingo ... 6 = sábado.
+-- timezone: fuso do aparelho da pessoa (ex.: America/Sao_Paulo).
+-- last_reminder_on: último dia em que o lembrete foi enviado, para não
+-- repetir no mesmo dia.
+create table if not exists public.notification_prefs (
+  user_id          uuid primary key references public.profiles (id) on delete cascade,
+  reminder_enabled boolean not null default false,
+  reminder_time    time,
+  reminder_days    int[] not null default '{}',
+  timezone         text not null default 'America/Sao_Paulo',
+  last_reminder_on date,
+  updated_at       timestamptz not null default now()
+);
+
+alter table public.notification_prefs enable row level security;
+
+drop policy if exists notification_prefs_own_all on public.notification_prefs;
+create policy notification_prefs_own_all on public.notification_prefs
+  for all to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+-- 3. Permissões (GRANTs), no padrão da migracao-permissoes -------------
+grant usage on schema public to authenticated;
+
+revoke all on table public.push_subscriptions from public, anon, authenticated;
+grant select, insert, update, delete on public.push_subscriptions to authenticated;
+
+revoke all on table public.notification_prefs from public, anon, authenticated;
+grant select, insert, update, delete on public.notification_prefs to authenticated;
+
 
 -- =====================================================================
 -- 6. VIRAR ADMINISTRADOR (faça depois de rodar tudo acima):

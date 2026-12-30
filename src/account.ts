@@ -1,4 +1,4 @@
-import { blockEndDate, type Measurement, type PersonProfile, type Session, type Workout } from './data'
+import { blockEndDate, type Measurement, type PersonProfile, type Session, type Workout, type WorkoutFolder } from './data'
 import { getClient } from './supabase'
 
 /**
@@ -285,7 +285,98 @@ const workoutFromRow = (w: Record<string, unknown>, id: string): Workout => ({
   warmup: (w.warmup as string) ?? undefined,
   conditioning: (w.conditioning as string) ?? undefined,
   accessories: (w.accessories as string) ?? undefined,
+  folderId: (w.folder_id as string) ?? null,
+  tags: Array.isArray(w.tags) ? (w.tags as string[]) : [],
+  createdAt: (w.created_at as string) ?? undefined,
 })
+const isUuid = (v?: string | null) =>
+  !!v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
+/** Colunas que podem ainda não existir se uma migração não rodou. */
+const missingCol = (m: string) =>
+  /kind|warmup|conditioning|accessories|folder_id|tags/.test(m)
+const workoutPayload = (workout: Workout) => ({
+  name: workout.name, effort: workout.effort, items: workout.items,
+  kind: workout.kind ?? 'forca', warmup: workout.warmup || null,
+  conditioning: workout.conditioning || null,
+  accessories: workout.accessories || null,
+  folder_id: isUuid(workout.folderId) ? workout.folderId : null,
+  tags: workout.tags ?? [],
+})
+
+/**
+ * Salva um treino da biblioteca do coach/admin na conta (cria ou atualiza),
+ * para a biblioteca ser a mesma no celular e no PC. Sem as colunas novas
+ * (migração pendente), salva o básico e a pasta/etiquetas ficam no aparelho.
+ * Retorna o id do treino no banco.
+ */
+export async function saveWorkoutRemote(ownerId: string, workout: Workout): Promise<string> {
+  const c = client()
+  const full = workoutPayload(workout)
+  const { folder_id: _f, tags: _t, ...noLibrary } = full
+  const { kind: _k, warmup: _w, conditioning: _c, accessories: _a, ...base } = noLibrary
+  const tries = [full, noLibrary, base]
+  let lastError: Error | null = null
+  for (const payload of tries) {
+    if (workout.remoteId) {
+      const { data, error } = await c.from('workouts')
+        .update({ ...payload, updated_at: new Date().toISOString() })
+        .eq('id', workout.remoteId).eq('coach_id', ownerId).select('id')
+      if (!error && data?.length) return workout.remoteId
+      if (!error) throw new Error('O banco não aceitou salvar o treino na conta.')
+      lastError = new Error(friendly(error.message))
+      if (!missingCol(error.message)) throw lastError
+    } else {
+      const { data, error } = await c.from('workouts')
+        .insert({ coach_id: ownerId, ...payload }).select('id').single()
+      if (!error && data) return data.id as string
+      lastError = new Error(friendly(error?.message ?? 'Não consegui salvar o treino.'))
+      if (!error || !missingCol(error.message)) throw lastError
+    }
+  }
+  throw lastError ?? new Error('Não consegui salvar o treino.')
+}
+
+/** Exclui o treino da conta (envios dele para alunos caem junto). */
+export async function deleteWorkoutRemote(ownerId: string, remoteId: string) {
+  const { error } = await client().from('workouts')
+    .delete().eq('id', remoteId).eq('coach_id', ownerId)
+  if (error) throw new Error(friendly(error.message))
+}
+
+/* ---------------- Biblioteca: pastas do coach/admin ---------------- */
+/** Pastas da minha biblioteca. Sem a migração, devolve lista vazia e a
+ *  biblioteca segue local neste aparelho. */
+export async function fetchFolders(ownerId: string): Promise<WorkoutFolder[]> {
+  const { data, error } = await client().from('workout_folders')
+    .select('id,name').eq('owner_id', ownerId).order('name')
+  if (error) {
+    if (/workout_folders/.test(error.message)) return []
+    throw new Error(friendly(error.message))
+  }
+  return (data ?? []).map((f) => ({ id: f.id, remoteId: f.id, name: f.name }))
+}
+export async function createFolderRemote(ownerId: string, name: string): Promise<WorkoutFolder> {
+  const { data, error } = await client().from('workout_folders')
+    .insert({ owner_id: ownerId, name }).select('id,name').single()
+  if (error || !data) throw new Error(/workout_folders/.test(error?.message ?? '')
+    ? 'Para sincronizar as pastas, rode a migração supabase/migracao-biblioteca.sql no Supabase.'
+    : friendly(error?.message ?? 'Não consegui criar a pasta.'))
+  return { id: data.id, remoteId: data.id, name: data.name }
+}
+export async function renameFolderRemote(ownerId: string, folder: WorkoutFolder, name: string) {
+  if (!folder.remoteId) return
+  const { data, error } = await client().from('workout_folders')
+    .update({ name }).eq('id', folder.remoteId).eq('owner_id', ownerId).select('id')
+  if (error) throw new Error(friendly(error.message))
+  if (!data?.length) throw new Error('O banco não aceitou renomear a pasta.')
+}
+/** Excluir pasta não apaga treinos: o banco solta a pasta deles (set null). */
+export async function deleteFolderRemote(ownerId: string, folder: WorkoutFolder) {
+  if (!folder.remoteId) return
+  const { error } = await client().from('workout_folders')
+    .delete().eq('id', folder.remoteId).eq('owner_id', ownerId)
+  if (error) throw new Error(friendly(error.message))
+}
 
 /**
  * Coach envia um treino para alunos: grava o treino no banco (ou atualiza
@@ -296,30 +387,7 @@ export async function sendWorkoutToStudents(
   blockStart: string = new Date().toISOString().slice(0, 10),
 ): Promise<string> {
   const c = client()
-  let remoteId = workout.remoteId
-  const payload = { name: workout.name, effort: workout.effort, items: workout.items,
-    kind: workout.kind ?? 'forca', warmup: workout.warmup || null,
-    conditioning: workout.conditioning || null, accessories: workout.accessories || null }
-  const noCols = (m: string) => /kind|warmup|conditioning|accessories/.test(m)
-  const base = { name: payload.name, effort: payload.effort, items: payload.items }
-  if (remoteId) {
-    let { error } = await c.from('workouts')
-      .update({ ...payload, updated_at: new Date().toISOString() })
-      .eq('id', remoteId).eq('coach_id', coachId)
-    if (error && noCols(error.message)) // migração pendente: salva o básico
-      ({ error } = await c.from('workouts')
-        .update({ ...base, updated_at: new Date().toISOString() })
-        .eq('id', remoteId).eq('coach_id', coachId))
-    if (error) throw new Error(friendly(error.message))
-  } else {
-    let { data, error } = await c.from('workouts')
-      .insert({ coach_id: coachId, ...payload }).select('id').single()
-    if (error && noCols(error.message))
-      ({ data, error } = await c.from('workouts')
-        .insert({ coach_id: coachId, ...base }).select('id').single())
-    if (error || !data) throw new Error(friendly(error?.message ?? 'Não consegui salvar o treino.'))
-    remoteId = data.id as string
-  }
+  const remoteId = await saveWorkoutRemote(coachId, workout)
   if (studentIds.length) {
     // Bloco padrão de 8 semanas; reenviar atualiza as datas do bloco.
     const { error } = await c.from('assignments').upsert(
@@ -333,17 +401,22 @@ export async function sendWorkoutToStudents(
 
 /** Treinos que o coach criou no banco (para ele reenviar/editar). */
 export async function fetchCoachWorkouts(coachId: string): Promise<Workout[]> {
-  let { data, error } = await client().from('workouts')
-    .select('id,name,effort,items,kind,warmup,conditioning,accessories')
-    .eq('coach_id', coachId).order('created_at', { ascending: false })
-  if (error) {
-    const retry = await client().from('workouts')
-      .select('id,name,effort,items').eq('coach_id', coachId)
-      .order('created_at', { ascending: false })
-    data = retry.data as typeof data; error = retry.error
+  const cols = [
+    'id,name,effort,items,kind,warmup,conditioning,accessories,folder_id,tags,created_at',
+    'id,name,effort,items,kind,warmup,conditioning,accessories,created_at',
+    'id,name,effort,items,created_at',
+  ]
+  let data: Record<string, unknown>[] | null = null
+  let error: { message: string } | null = null
+  for (const select of cols) {
+    const r = await client().from('workouts').select(select)
+      .eq('coach_id', coachId).order('created_at', { ascending: false })
+    data = r.data as typeof data; error = r.error
+    if (!error) break
+    if (!missingCol(error.message)) break
   }
   if (error) throw new Error(friendly(error.message))
-  return (data ?? []).map((w) => workoutFromRow(w as Record<string, unknown>, `remote-${w.id}`))
+  return ((data ?? []) as Record<string, unknown>[]).map((w) => workoutFromRow(w, `remote-${w.id as string}`))
 }
 
 /** Treinos que o aluno recebeu do coach, mais recentes primeiro. */

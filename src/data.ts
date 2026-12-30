@@ -16,7 +16,13 @@ export interface Workout {
   remoteId?: string
   /** Bloco de 8 semanas do treino enviado pelo coach (datas ISO). */
   coachId?: string; assignmentId?: string; blockStart?: string; blockEnd?: string
+  /** Biblioteca do coach/admin: pasta e etiquetas (aluno não categoriza). */
+  folderId?: string | null; tags?: string[]
+  /** Criação (ISO), para ordenar a biblioteca por mais recentes. */
+  createdAt?: string
 }
+/** Pasta da biblioteca de treinos do coach/admin. */
+export interface WorkoutFolder { id: string; name: string; remoteId?: string }
 /** Observação guardada neste aparelho (enviada ao coach ou aguardando vínculo). */
 export interface LocalNote {
   id: string; date: string; text: string; sent: boolean
@@ -44,7 +50,8 @@ export interface Measurement {
   id: string; date: string; values: Partial<Record<MeasureKey, number>>
 }
 export interface AppState {
-  exercises: Exercise[]; workouts: Workout[]; sessions: Session[]; feedback: Feedback[]; notes: LocalNote[]
+  exercises: Exercise[]; workouts: Workout[]; folders: WorkoutFolder[]
+  sessions: Session[]; feedback: Feedback[]; notes: LocalNote[]
   theme: 'claro' | 'escuro' | 'sistema'; blockStart: string; blockName: string
   person: PersonProfile; measurements: Measurement[]
 }
@@ -172,7 +179,7 @@ export const TEMPLATES: { name: string; desc: string; effort: EffortLevel; items
 
 export function initialState(): AppState {
   return {
-    exercises: seedExercises(), workouts: [], sessions: [], feedback: [], notes: [],
+    exercises: seedExercises(), workouts: [], folders: [], sessions: [], feedback: [], notes: [],
     theme: 'sistema', blockStart: new Date().toISOString().slice(0, 10), blockName: 'Meu bloco',
     person: emptyPerson(), measurements: [],
   }
@@ -193,3 +200,35 @@ export function daysToExpire(endIso: string): number {
   const today = new Date(); today.setHours(12, 0, 0, 0)
   return Math.round((new Date(endIso + 'T12:00:00').getTime() - today.getTime()) / 86400000)
 }
+
+/* ---------------- Treinos padrão da planilha M10 (só admin) ---------------- */
+const m10Item = (exerciseId: string, sets: number, reps: number, restSec: number): WorkoutExercise =>
+  ({ exerciseId, sets, target: `${reps} reps`, restSec })
+/** Exercício que não existe na biblioteca padrão e nasce junto com o seed. */
+export const M10_EXTRA_EXERCISES: Exercise[] = [
+  { id: 'lateral-squat', name: 'Lateral squat', group: 'Pernas', unit: 'kg' },
+]
+export interface M10Seed { workout: Omit<Workout, 'id' | 'folderId'>; tags: string[] }
+export const M10_FOLDER = 'Planilha M10'
+export const M10_WORKOUTS: M10Seed[] = [
+  { tags: ['força'], workout: { name: 'Força 1', kind: 'forca', effort: 'puxado', items: [
+    m10Item('agachamento-livre', 5, 6, 90), m10Item('barra-fixa-pull-up', 5, 6, 90),
+    m10Item('desenvolvimento-com-barra', 4, 8, 60), m10Item('mesa-flexora', 4, 8, 60),
+    m10Item('lateral-squat', 4, 8, 60), m10Item('elevacao-lateral', 4, 8, 60)] } },
+  { tags: ['força'], workout: { name: 'Força 2', kind: 'forca', effort: 'puxado', items: [
+    m10Item('levantamento-terra', 5, 6, 90), m10Item('supino-reto-com-barra', 5, 6, 90),
+    m10Item('agachamento-bulgaro', 4, 8, 60), m10Item('remada-curvada-com-barra', 4, 8, 60),
+    m10Item('step-up-subida-no-banco', 4, 8, 60), m10Item('paralelas-dips', 4, 8, 60)] } },
+  { tags: ['condicionamento'], workout: { name: 'Condicionamento alta intensidade',
+    kind: 'condicionamento', effort: 'puxado', items: [],
+    conditioning: '4 rounds, descanso de 2 min entre rounds: 15 cal Ski + 15 Burpee. Volume médio, intensidade alta.' } },
+  { tags: ['condicionamento'], workout: { name: 'Condicionamento moderado EMOM',
+    kind: 'condicionamento', effort: 'moderado', items: [],
+    conditioning: 'EMOM 20 min, um exercício por minuto, ritmo forte e sustentável: min 1 = 12 cal remo, min 2 = 12 cal bike, min 3 = 200m corrida, min 4 = descanso.' } },
+  { tags: ['condicionamento'], workout: { name: 'Condicionamento baixa intensidade',
+    kind: 'condicionamento', effort: 'leve', items: [],
+    conditioning: '6 rounds, descanso de 60s entre rounds, ritmo contínuo: 20m sled push + 20m sled pull + 40m farmer walk.' } },
+  { tags: ['acessórios'], workout: { name: 'Acessórios e core',
+    kind: 'condicionamento', effort: 'moderado', items: [],
+    accessories: '3 sets: 10 strict toes-to-bar, 10 step down, 10 reverse GHD, max push up. Descanso 60-90s no fim. Depois core 3x circuito sem descanso: 10 body saw, 10 woodchopper cada lado, 20 V-up, 20 Russian twist.' } },
+]

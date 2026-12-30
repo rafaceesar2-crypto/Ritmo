@@ -154,6 +154,21 @@ São três contas gratuitas. Faça nesta ordem:
      atualização do app e abra o Ritmo no aparelho onde os dados estão
      preenchidos: o app sobe o que falta para a conta sozinho e aí
      aparece nos outros aparelhos.
+   - **Atualização da biblioteca de treinos (quem já publicou)?** Rode só a
+     [`supabase/migracao-biblioteca.sql`](supabase/migracao-biblioteca.sql)
+     no SQL Editor **antes** de subir a atualização do app no GitHub
+     (uma vez; rodar de novo não quebra nada). Ela cria as pastas da
+     biblioteca e a pasta/etiquetas nos treinos. Sem ela, a biblioteca
+     funciona só neste aparelho. Quem rodar o `schema.sql` atual já
+     recebe tudo junto e não precisa da migração.
+   - **Atualização das notificações (quem já publicou)?** Rode só a
+     [`supabase/migracao-notificacoes.sql`](supabase/migracao-notificacoes.sql)
+     no SQL Editor **antes** de subir a atualização do app no GitHub
+     (uma vez; rodar de novo não quebra nada). Ela cria as tabelas de
+     aparelhos inscritos e do lembrete de treino. Depois siga a seção
+     **Notificações no celular**, abaixo, para cadastrar as variáveis
+     na Vercel. Quem rodar o `schema.sql` atual já recebe as tabelas
+     junto e não precisa da migração.
 3. Vá em **Settings → API** e copie dois valores: a **Project URL** e a
    chave **anon public**. Você vai usar os dois na Vercel.
 4. (Recomendado para teste) Em **Authentication → Providers → Email**,
@@ -197,6 +212,67 @@ Cada atualização que você subir no GitHub republica o site automaticamente.
 Domínio próprio (opcional, depois): compre um domínio (ex.: ritmo.com.br)
 e adicione em **Settings → Domains** no projeto da Vercel.
 
+## Notificações no celular (Web Push)
+
+O Ritmo avisa no aparelho da pessoa quando:
+
+- o **coach envia um treino** ou manda um **recado** (avisa o aluno);
+- o **aluno manda uma observação** (avisa o coach);
+- chega a **hora de treinar** escolhida pela pessoa em
+  **Ajustes → Notificações → Lembrete de hora de treinar** (horário e dias).
+
+Cada pessoa ativa em **Ajustes → Notificações → Ativar notificações
+neste aparelho**. Vale por aparelho: quem usa celular e computador
+ativa nos dois, se quiser. Tem botão de **notificação de teste** para
+conferir na hora.
+
+**Limite do iPhone:** notificação web só funciona com o Ritmo
+**instalado na tela inicial** (Compartilhar → Adicionar à Tela de
+Início), aberto pelo ícone, e iOS 16.4 ou mais novo. Pelo Safari sem
+instalar, não chega. No **Android com Chrome** funciona instalado ou
+pelo navegador.
+
+### Passo a passo para ligar (uma vez)
+
+1. Rode a migração
+   [`supabase/migracao-notificacoes.sql`](supabase/migracao-notificacoes.sql)
+   no SQL Editor do Supabase (ou o `schema.sql` completo, se for
+   instalação nova).
+2. Na **Vercel**, abra o projeto → **Settings → Environment
+   Variables** e cadastre três variáveis novas (Production):
+   - `VAPID_PRIVATE_KEY` = a chave privada VAPID que acompanha esta
+     entrega (arquivo separado, fora do código). **Nunca** coloque
+     essa chave no GitHub nem no app: a pública já está no código.
+   - `SUPABASE_SERVICE_ROLE_KEY` = a chave **secret** do Supabase, em
+     **Settings → API** (a que fica escondida, não a anon public).
+     Ela só existe aqui no servidor da Vercel; nunca no site.
+   - `CRON_SECRET` = um segredo que você inventa (uma frase longa sem
+     espaços, ex.: `ritmo-lembrete-2026-troque-isto`). Guarde: ele é
+     usado de novo no passo 4.
+3. Suba a atualização no **GitHub** (arraste os arquivos por cima e
+   **Commit changes**). A Vercel republica sozinha, já com as funções
+   de envio (`api/`) e as variáveis novas. Se cadastrar as variáveis
+   depois do deploy, faça **Deployments → ⋯ → Redeploy**.
+4. **Lembrete na hora certa (recomendado):** no plano gratuito a
+   Vercel só permite cron **1 vez por dia** — o `vercel.json` já traz
+   esse cron diário de reserva, mas o lembrete pode atrasar algumas
+   horas. Para sair perto da hora escolhida, use o agendador gratuito
+   do próprio Supabase: no fim da
+   [`supabase/migracao-notificacoes.sql`](supabase/migracao-notificacoes.sql)
+   há um bloco comentado; tire os `--`, troque `TROQUE-ESTE-SEGREDO`
+   pelo mesmo valor do `CRON_SECRET` e rode no SQL Editor. Ele chama
+   a função de lembretes a cada 15 minutos.
+5. **Testar:** abra o Ritmo no celular (instalado na tela inicial),
+   entre na sua conta, vá em **Ajustes → Notificações → Ativar**,
+   aceite a permissão e toque em **Enviar notificação de teste**.
+   Depois, como coach, envie um treino para um aluno que já ativou:
+   o aviso chega no aparelho dele e, tocando, abre na aba Treinos.
+
+Segurança do envio: quem pede o aviso prova quem é com a sessão do
+Supabase, e o servidor só avisa quem está vinculado a essa pessoa
+(coach ↔ aluno). Não dá para mandar notificação para estranhos nem
+com texto livre de spam: título e texto são montados no servidor.
+
 ## Como testar o fluxo coach → aluno
 
 1. Abra o link e crie uma conta como **Coach**. Anote o código de convite
@@ -217,8 +293,24 @@ e adicione em **Settings → Domains** no projeto da Vercel.
   do bloco de 8 semanas, vínculo com o coach para o aluno e, no fim da
   tela, o **hub pessoal**: cartões de peso/IMC, medidas, evolução e PR
   mais recente.
-- **Treinos**: lista com selo "Do seu coach", começar, criar, editar e
-  excluir os próprios; coach envia para alunos daqui também.
+- **Treinos / Biblioteca**: para **coach e administrador**, a aba vira
+  biblioteca: pastas (criar, renomear, excluir sem apagar treinos),
+  etiquetas livres por treino, busca pelo nome, filtros por tipo, pasta
+  e etiqueta, ordenação por mais recentes ou nome, duplicar e mover de
+  pasta. Pastas, etiquetas e os treinos do coach sincronizam na conta,
+  então a biblioteca é a mesma no celular e no PC; cada coach só vê a
+  própria biblioteca. **Aluno** continua criando e editando os próprios
+  treinos de forma simples, sem pastas, etiquetas nem filtros, e os
+  treinos recebidos seguem destacados com o selo "Do seu coach". No
+  modo demonstração a biblioteca fica liberada para testar, com dados
+  locais. Sair da conta limpa a biblioteca sincronizada do aparelho.
+- **Treinos padrão da planilha M10** (só administrador): botão na aba
+  **Admin** e na biblioteca do admin cria Força 1, Força 2, os três
+  condicionamentos e Acessórios e core na pasta "Planilha M10", com
+  etiquetas força/condicionamento/acessórios. São treinos da conta do
+  admin: só ele vê, e outro coach ou aluno só recebe se o admin enviar
+  para um aluno vinculado. O botão é idempotente por nome: rodar de
+  novo não duplica.
 - **Admin** (só administrador): visão geral com contadores, lista de
   usuários e gestão de contas (perfil, administrador, remoção).
 - **Alunos** (só coach): código de convite, avisos de bloco vencendo com
@@ -244,9 +336,13 @@ e adicione em **Settings → Domains** no projeto da Vercel.
   panturrilhas, sem dobras), com comparação automática com a avaliação
   anterior. O coach vinculado vê foto, idade, peso, altura, IMC e
   medidas na ficha do aluno.
-- **Registro série a série**: cargas pré-preenchidas com a última vez,
-  timer de descanso automático ao concluir a série (pausar, −15s/+15s,
-  pular, vibração e som no fim), esforço realizado comparado ao esperado.
+- **Registro série a série**: cargas pré-preenchidas com a última vez e
+  um botão grande **"Concluir série"** em cada série (alvo fácil com a
+  mão suada; tocar no número da série continua funcionando, e tocar de
+  novo desfaz). Concluir dispara o timer de descanso automático
+  (pausar, −15s/+15s, pular, vibração e som no fim); ao fechar um
+  exercício, a tela aponta o próximo ou a finalização do treino.
+  Esforço realizado comparado ao esperado.
 - **Exercícios**: biblioteca com busca e grupos em linguagem leiga, criação
   de exercício novo.
 - **Evolução**: gráfico do bloco (esforço feito × faixa esperada) com
@@ -265,9 +361,17 @@ src/
   data.ts       tipos, biblioteca de exercícios, modelos de treino, esforço esperado (app começa sem treinos)
   store.ts      estado salvo no aparelho (localStorage)
   supabase.ts   conexão opcional com o Supabase (desligada sem variáveis)
+  push.ts       notificações neste aparelho (ativar/desativar, lembrete)
   styles.css    visual mobile-first, tema claro/escuro
 public/
-  manifest.webmanifest, sw.js, icons/   PWA instalável
+  manifest.webmanifest, sw.js, icons/   PWA instalável (sw.js também
+                        mostra a notificação e abre a aba certa)
+api/                    funções serverless da Vercel (só servidor)
+  notificar.js          avisa coach/aluno vinculados (treino, recado,
+                        observação, teste), conferindo a sessão
+  lembretes.js          lembrete de hora de treinar (cron)
+  _push.js              envio Web Push (VAPID) compartilhado
+vercel.json             cron diário de reserva do lembrete
 supabase/
   schema.sql            tabelas, vínculo por código e permissões (RLS)
   migracao-ajustes.sql  só o delta (bloco de 8 semanas + comentários),
@@ -286,6 +390,15 @@ supabase/
                         de segurança ao enviar treino (erro
                         "infinite recursion detected in policy
                         for relation assignments")
+  migracao-sincronia-perfil.sql  garante colunas de perfil, medidas,
+                        regras e permissões para o perfil sincronizar
+                        entre aparelhos
+  migracao-biblioteca.sql  biblioteca do coach/admin: pastas por dono,
+                        pasta e etiquetas nos treinos, regras por
+                        perfil (aluno não categoriza)
+  migracao-notificacoes.sql  aparelhos inscritos para notificação e
+                        lembrete de treino (+ agendamento opcional
+                        a cada 15 min pelo pg_cron do Supabase)
 ```
 
 ## Limites conhecidos desta versão
@@ -293,13 +406,20 @@ supabase/
 - O histórico (sessões, PRs) fica salvo no aparelho e também na conta;
   ao entrar em outro aparelho, as sessões da conta são trazidas de volta.
   Treinos criados pelo próprio aluno e exercícios personalizados ainda
-  vivem só no aparelho.
+  vivem só no aparelho. Já a biblioteca do coach/admin (pastas,
+  etiquetas e treinos dele) sincroniza na conta.
 - O aluno pode ter mais de um coach vinculado; a tela inicial mostra o
   treino mais recente recebido.
 - A foto de perfil é guardada reduzida (JPEG base64, até ~512px) na
   própria tabela de perfis, para não precisar configurar Storage no
   Supabase. Funciona bem nesse tamanho; fotos grandes são reduzidas
   no aparelho antes de enviar.
+- Notificação no iPhone só com o Ritmo instalado na tela inicial e
+  iOS 16.4+; pelo Safari sem instalar, não chega. O lembrete de treino
+  sai perto da hora escolhida com o agendamento do pg_cron (passo 4 da
+  seção de notificações); só com o cron gratuito da Vercel (1x/dia),
+  ele pode atrasar algumas horas — e a função desiste se passar de 3h
+  do horário, para não avisar de madrugada.
 - Ainda não há recuperação de senha pela tela do app (dá para redefinir
   pelo painel do Supabase, em Authentication → Users).
 - Remover um usuário na aba Admin apaga o perfil e os dados dele no app,
