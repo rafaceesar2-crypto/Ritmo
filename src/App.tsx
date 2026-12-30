@@ -1443,6 +1443,8 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
   const exp = today ? expectedEffort(today.effort, week) : null
   const expiringMine = state.workouts.filter((w) => w.origin === 'coach' && expiryText(w.blockEnd))
   const unreadCoach = coachComments.filter((c) => !c.readAt).length
+  // Prévia dos Meus treinos: só um cartão aberto por vez.
+  const [openPlan, setOpenPlan] = useState<string | null>(null)
   return (
     <section>
       <h1>O que você vai treinar hoje?</h1>
@@ -1471,38 +1473,68 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
       )}
       {myWorkouts.length > 0 && <>
         <h2>⭐ Meus treinos</h2>
-        <p className="muted small">Seu planejamento: toque em Começar e
-          treine, sem procurar na biblioteca. Use ↑ ↓ para ordenar.</p>
+        <p className="muted small plan-intro">Seu planejamento, na sua ordem.
+          Toque num treino para ver o que tem dentro antes de começar.</p>
+        <div className="plan-list">
         {myWorkouts.map((w, i) => {
           const wExp = expectedEffort(w.effort, week)
+          const key = planKey(w)
+          const open = openPlan === key
+          const blocks = [w.warmup, w.conditioning, w.accessories]
+            .filter((t) => t?.trim()).length
+          const summary = isCond(w)
+            ? `Só condicionamento · ${blocks} bloco${blocks === 1 ? '' : 's'}`
+            : `Força · ${w.items.length} exercício${w.items.length === 1 ? '' : 's'}` +
+              (blocks ? ` · ${blocks} bloco${blocks === 1 ? '' : 's'}` : '')
           return (
-            <div className="card hero" key={w.id}>
-              <div className="row between gap wrap">
-                <h2>{i + 1}. {w.name}</h2>
-                <span className="row gap wrap">
-                  {w.origin === 'coach' && <span className="badge coach">
-                    Do seu coach{w.coachName ? ` · ${w.coachName}` : ''}</span>}
-                  {isCond(w) && <span className="badge">Só condicionamento</span>}
-                  <span className="badge">{EFFORTS[w.effort].label}</span>
+            <div className={`card plan-card${open ? ' open' : ''}`} key={w.id}>
+              <button className="plan-head" aria-expanded={open}
+                onClick={() => setOpenPlan(open ? null : key)}>
+                <span className="plan-num">{i + 1}</span>
+                <span className="plan-main">
+                  <span className="plan-title">{w.name}
+                    {w.origin === 'coach' && <span className="badge coach plan-coach">
+                      Coach{w.coachName ? ` · ${w.coachName}` : ''}</span>}
+                  </span>
+                  <span className="plan-meta">{summary} · esforço {wExp[0]}–{wExp[1]}/10
+                    {' '}({EFFORTS[w.effort].label.toLowerCase()})</span>
+                  {expiryText(w.blockEnd) &&
+                    <span className="plan-meta warn">⏰ {expiryText(w.blockEnd)}</span>}
                 </span>
-              </div>
-              <p className="muted">{isCond(w) ? 'Só condicionamento'
-                : `${w.items.length} exercícios`} · esforço esperado {wExp[0]}–{wExp[1]} de 10</p>
-              {blockLine(w) && <p className="muted small">{blockLine(w)}
-                {expiryText(w.blockEnd) && <span className="warn"> · {expiryText(w.blockEnd)}</span>}</p>}
-              <button className="primary big" onClick={() => start(w)}>
-                Começar {w.name}</button>
-              <div className="row gap wrap">
-                <button className="ghost" disabled={i === 0}
-                  onClick={() => movePlan(w, -1)}>↑ Subir</button>
-                <button className="ghost" disabled={i === myWorkouts.length - 1}
-                  onClick={() => movePlan(w, 1)}>↓ Descer</button>
-                <button className="ghost" onClick={() => togglePlan(w)}>
-                  Tirar dos meus treinos</button>
-              </div>
+                <span className="plan-chevron" aria-hidden="true">⌄</span>
+              </button>
+              {open && <div className="plan-preview">
+                {blockLine(w) && <p className="muted small plan-blockline">{blockLine(w)}</p>}
+                <Blocks w={w} only={['warmup']} />
+                {!isCond(w) && (w.items.length > 0
+                  ? <ul className="plain plan-exercises">
+                      {w.items.map((it, j) => (
+                        <li key={j}>
+                          <span>{state.exercises.find((e) => e.id === it.exerciseId)?.name ?? it.exerciseId}</span>
+                          <b>{it.sets}×{it.target.replace(' reps', '')}
+                            <span className="muted"> · descanso {it.restSec}s</span></b>
+                        </li>
+                      ))}
+                    </ul>
+                  : <p className="muted small">Sem exercícios de força neste treino.</p>)}
+                <Blocks w={w} only={['conditioning', 'accessories']} />
+                {isCond(w) && blocks === 0 &&
+                  <p className="muted small">Treino de condicionamento sem blocos escritos.</p>}
+                <button className="primary plan-start" onClick={() => start(w)}>
+                  Começar {w.name}</button>
+                <div className="plan-tools">
+                  <button disabled={i === 0} title="Subir na ordem"
+                    onClick={() => movePlan(w, -1)}>↑ Subir</button>
+                  <button disabled={i === myWorkouts.length - 1} title="Descer na ordem"
+                    onClick={() => movePlan(w, 1)}>↓ Descer</button>
+                  <span className="grow" />
+                  <button onClick={() => togglePlan(w)}>Tirar dos meus treinos</button>
+                </div>
+              </div>}
             </div>
           )
         })}
+        </div>
       </>}
       {myWorkouts.length === 0 && state.workouts.length > 0 && (
         <button className="card pick" onClick={() => go('treinos')}>

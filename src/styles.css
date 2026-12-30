@@ -100,3 +100,39 @@ summary{cursor:pointer;font-weight:700}
 .conclude-set{display:block;width:100%;min-height:56px;margin:4px 0 14px;border-radius:14px;background:var(--accent);color:var(--on-accent);font-size:17px;font-weight:800;padding:14px 16px}
 .conclude-set.done{background:var(--bg);color:var(--accent);border:2px solid var(--accent)}
 .next-step{font-weight:700;color:var(--accent);margin:6px 0 2px}
+
+/* Meus treinos: lista compacta com prévia expansível */
+.plan-intro{margin:0 0 10px}
+.plan-list{display:flex;flex-direction:column;gap:10px;margin:0 0 14px}
+.plan-card{margin:0;padding:0;overflow:hidden;transition:border-color .15s ease,box-shadow .15s ease}
+.plan-card.open{border-color:var(--accent);box-shadow:0 6px 20px rgba(0,0,0,.10)}
+.plan-head{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:13px 14px;min-height:64px}
+.plan-head:active{background:var(--bg)}
+.plan-num{flex:none;width:34px;height:34px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+  font-weight:800;font-size:15px;color:var(--accent);background:var(--bg);border:1.5px solid var(--accent)}
+.plan-card.open .plan-num{background:var(--accent);color:var(--on-accent)}
+.plan-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.plan-title{font-size:16.5px;font-weight:750;line-height:1.25;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.plan-coach{font-size:11.5px;padding:2px 8px}
+.plan-meta{font-size:13px;color:var(--muted);line-height:1.35}
+.plan-meta.warn{color:var(--warn)}
+.plan-chevron{flex:none;font-size:20px;line-height:1;color:var(--muted);transition:transform .18s ease;padding:0 2px}
+.plan-card.open .plan-chevron{transform:rotate(180deg);color:var(--accent)}
+.plan-preview{padding:2px 14px 14px;border-top:1px solid var(--line);animation:plan-in .18s ease}
+@keyframes plan-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.plan-blockline{margin:10px 0 0}
+.plan-preview .block-box{margin:10px 0 0}
+.plan-exercises{margin:6px 0 2px}
+.plan-exercises li{padding:8px 0;align-items:baseline}
+.plan-exercises li span:first-child{min-width:0}
+.plan-exercises b{flex:none;font-size:14px;text-align:right}
+.plan-exercises b .muted{font-weight:500;font-size:12.5px}
+.plan-start{display:block;width:100%;padding:13px 18px;font-size:15.5px;margin:14px 0 4px}
+.plan-tools{display:flex;align-items:center;gap:4px;margin-top:8px}
+.plan-tools button{font-size:13px;color:var(--muted);padding:7px 9px;border-radius:9px}
+.plan-tools button:hover:not(:disabled){background:var(--bg);color:var(--text)}
+.plan-tools button:disabled{opacity:.35;cursor:default}
+@media (min-width:560px){
+  .plan-head{padding:14px 16px}
+  .plan-preview{padding:2px 16px 16px}
+}

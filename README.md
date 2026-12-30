@@ -297,9 +297,12 @@ com texto livre de spam: título e texto são montados no servidor.
 ## O que tem no app
 
 - **Início**: no topo, **⭐ Meus treinos**, o planejamento pessoal da
-  pessoa: os treinos que ela escolheu, na ordem dela, cada um com botão
-  grande de começar, subir/descer e tirar da seleção (sem apagar o
-  treino). Sem seleção, aparece o treino do dia em destaque (o do
+  pessoa: lista compacta dos treinos que ela escolheu, na ordem dela,
+  com número, tipo, resumo e esforço esperado. Tocar num treino abre a
+  prévia ali mesmo (exercícios com séries × meta e descanso, blocos de
+  aquecimento/condicionamento/acessórios) e só então o botão de
+  começar; subir/descer e tirar da seleção ficam discretos dentro da
+  prévia. Sem seleção, aparece o treino do dia em destaque (o do
   coach, quando houver) e o convite para montar os Meus treinos.
   Depois: semana do bloco de 8 semanas, vínculo com o coach para o
   aluno e, no fim da tela, o **hub pessoal**: cartões de peso/IMC,
