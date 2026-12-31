@@ -348,13 +348,18 @@ com texto livre de spam: título e texto são montados no servidor.
   sincronização aparece na tela em vez de fingir que salvou. No modo
   demonstração a seleção fica só neste aparelho.
 - **Treinos / Biblioteca**: para **coach e administrador**, a aba vira
-  biblioteca: pastas (criar, renomear, excluir sem apagar treinos),
-  etiquetas livres por treino, busca pelo nome, filtros por tipo, pasta,
-  etiqueta e **aluno** (só coach: usa os alunos reais vinculados pelo
-  código e os envios existentes; treino enviado para mais de um aluno
-  aparece no filtro de cada um, com banner de filtro ativo e limpar num
-  toque), ordenação por mais recentes ou nome, duplicar e mover de
-  pasta. Pastas, etiquetas e os treinos do coach sincronizam na conta,
+  biblioteca redesenhada para achar treino rápido: busca em destaque por
+  nome, exercício, aluno ou etiqueta; fileira Todos/Força/Só
+  condicionamento; botão **Filtros** recolhível (aluno, pasta, etiqueta e
+  ordenação, com selo de filtros ativos, chips removíveis e limpar num
+  toque); pastas em fileira fina com contagens; atalhos Recentes,
+  Enviados e Por aluno; lista densa com botão verde de começar e detalhe
+  completo ao tocar (semanas, blocos, enviar, duplicar, editar, excluir,
+  mover de pasta e etiquetas); e **Organizar biblioteca** recolhido no
+  fim, onde ficam pastas (criar, renomear, excluir sem apagar treinos) e
+  os treinos padrão M10 do administrador. O filtro por aluno usa os
+  alunos reais vinculados pelo código e os envios existentes; treino
+  enviado para mais de um aluno aparece no filtro de cada um. Pastas, etiquetas e os treinos do coach sincronizam na conta,
   então a biblioteca é a mesma no celular e no PC; cada coach só vê a
   própria biblioteca. **Aluno** continua criando e editando os próprios
   treinos de forma simples, sem pastas, etiquetas nem filtros, e os
@@ -363,7 +368,7 @@ com texto livre de spam: título e texto são montados no servidor.
   locais. Sair da conta limpa a biblioteca sincronizada e a seleção
   dos Meus treinos do aparelho.
 - **Treinos padrão da planilha M10** (só administrador): botão na aba
-  **Admin** e na biblioteca do admin cria Força 1, Força 2, os três
+  **Admin** e em Organizar biblioteca cria Força 1, Força 2, os três
   condicionamentos e Acessórios e abdômen na pasta "Planilha M10", com
   etiquetas força/condicionamento/acessórios. São treinos da conta do
   administrador: só ele vê, e outro coach ou aluno só recebe se ele enviar

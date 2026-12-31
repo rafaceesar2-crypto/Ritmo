@@ -1761,6 +1761,10 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
   const [tagFilter, setTagFilter] = useState<string>('todas')
   const [studentFilter, setStudentFilter] = useState<string>('todos')
   const [sort, setSort] = useState<'recentes' | 'nome'>('recentes')
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [organizeOpen, setOrganizeOpen] = useState(false)
+  const [openId, setOpenId] = useState<string | null>(null)
+  const [sentOnly, setSentOnly] = useState(false)
   const [newFolder, setNewFolder] = useState('')
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
   const [tagDraft, setTagDraft] = useState<Record<string, string>>({})
@@ -1773,10 +1777,35 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
     ? assignments.filter((a) => a.workoutId === w.remoteId).map((a) => a.studentId)
     : []
   const selectedStudent = students.find((st) => st.id === studentFilter)
+  const exerciseName = (id: string) =>
+    state.exercises.find((e) => e.id === id)?.name ?? id
+  const matchesSearch = (w: Workout) => {
+    const term = norm(q.trim())
+    if (!term) return true
+    const haystack = [
+      w.name, folderName(w) ?? '', ...(w.tags ?? []),
+      ...w.items.flatMap((it) => {
+        const ex = state.exercises.find((e) => e.id === it.exerciseId)
+        return [ex?.name ?? it.exerciseId, ex?.aliases ?? '']
+      }),
+      ...assignedStudentIds(w).map((id) =>
+        students.find((st) => st.id === id)?.name ?? ''),
+    ].join(' ')
+    return norm(haystack).includes(term)
+  }
+  const activeFilters = [
+    studentFilter !== 'todos', folderFilter !== 'todas',
+    tagFilter !== 'todas', sentOnly, sort !== 'recentes',
+  ].filter(Boolean).length
+  const clearFilters = () => {
+    setStudentFilter('todos'); setFolderFilter('todas')
+    setTagFilter('todas'); setSentOnly(false); setSort('recentes')
+  }
   const visible = !canLibrary ? state.workouts : state.workouts
     .filter((w) => studentFilter === 'todos'
       || assignedStudentIds(w).includes(studentFilter))
-    .filter((w) => norm(w.name).includes(norm(q)))
+    .filter((w) => !sentOnly || assignedStudentIds(w).length > 0)
+    .filter(matchesSearch)
     .filter((w) => kindFilter === 'todos' || (w.kind ?? 'forca') === kindFilter)
     .filter((w) => folderFilter === 'todas'
       || (folderFilter === 'sem' ? !w.folderId : w.folderId === folderFilter))
@@ -1793,145 +1822,8 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
     setTagDraft({ ...tagDraft, [w.id]: '' })
   }
 
-  return (
-    <section>
-      <h1>{canLibrary ? 'Biblioteca de treinos' : 'Seus treinos'}</h1>
-      {canLibrary && <figure className="card concept-cover">
-        <img className="library-cover" src="/images/kettlebell-biblioteca.webp" alt="" />
-        <figcaption>Sua biblioteca
-          <span>Pastas, etiquetas e treinos de cada aluno num só lugar.</span>
-        </figcaption>
-      </figure>}
-      {seedM10 && <div className="card">
-        <h2>Treinos padrão da planilha M10</h2>
-        <p className="muted">Só você, administrador, vê esses treinos. Outro
-          coach ou aluno só recebe se você enviar.</p>
-        <button className="ghost big" onClick={seedM10}>
-          Criar treinos padrão da planilha M10</button>
-      </div>}
-      {canLibrary && <>
-        <input className="search" placeholder="Buscar treino pelo nome…"
-          value={q} onChange={(e) => setQ(e.target.value)} />
-        <div className="chips">
-          {([['todos', 'Todos'], ['forca', '💪 Força'],
-             ['condicionamento', '🫀 Só condicionamento']] as const).map(([v, label]) => (
-            <button key={v} className={kindFilter === v ? 'chip on' : 'chip'}
-              onClick={() => setKindFilter(v)}>{label}</button>))}
-        </div>
-        {isCoach && <>
-          <p className="muted small" style={{ margin: '0 0 8px' }}><b>Por aluno</b></p>
-          <div className="chips">
-            <button className={studentFilter === 'todos' ? 'chip on' : 'chip'}
-              onClick={() => setStudentFilter('todos')}>Todos os alunos</button>
-            {students.map((st) => (
-              <button key={st.id}
-                className={studentFilter === st.id ? 'chip on' : 'chip'}
-                onClick={() => setStudentFilter(st.id)}>
-                {st.name} · {assignments.filter((a) => a.studentId === st.id).length}
-              </button>))}
-          </div>
-          {!students.length && <p className="muted small">Nenhum aluno vinculado
-            ainda. Quando um aluno entrar pelo seu código e receber um treino,
-            ele aparece aqui para filtrar.</p>}
-          {selectedStudent && <div className="card filter-banner" role="status">
-            <span><b>Filtro por aluno ativo</b><br />
-              <span className="muted">Mostrando só os treinos enviados para {selectedStudent.name}.</span></span>
-            <button onClick={() => setStudentFilter('todos')}>Limpar filtro</button>
-          </div>}
-        </>}
-        <div className="chips">
-          <button className={folderFilter === 'todas' ? 'chip on' : 'chip'}
-            onClick={() => setFolderFilter('todas')}>📁 Todas as pastas</button>
-          <button className={folderFilter === 'sem' ? 'chip on' : 'chip'}
-            onClick={() => setFolderFilter('sem')}>Sem pasta</button>
-          {state.folders.map((f) => (
-            <button key={f.id} className={folderFilter === f.id ? 'chip on' : 'chip'}
-              onClick={() => setFolderFilter(f.id)}>📁 {f.name}</button>))}
-        </div>
-        {allTags.length > 0 && <div className="chips">
-          <button className={tagFilter === 'todas' ? 'chip on' : 'chip'}
-            onClick={() => setTagFilter('todas')}>🏷️ Todas as etiquetas</button>
-          {allTags.map((t) => (
-            <button key={t} className={tagFilter === t ? 'chip on' : 'chip'}
-              onClick={() => setTagFilter(t)}>🏷️ {t}</button>))}
-        </div>}
-        <label className="field">Ordenar por
-          <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
-            <option value="recentes">Mais recentes</option>
-            <option value="nome">Nome (A–Z)</option>
-          </select></label>
-        <div className="card">
-          <h2>📁 Pastas</h2>
-          {state.folders.map((f) => (
-            <div className="line" key={f.id}>
-              {renaming?.id === f.id ? <div className="row gap wrap">
-                  <input className="grow" value={renaming.name} autoFocus
-                    onChange={(e) => setRenaming({ id: f.id, name: e.target.value })} />
-                  <button className="primary" onClick={() => {
-                    renameFolder(f, renaming.name); setRenaming(null) }}>Salvar</button>
-                  <button className="ghost" onClick={() => setRenaming(null)}>Cancelar</button>
-                </div>
-              : <div className="row between gap wrap">
-                  <span><b>{f.name}</b> <span className="muted small">
-                    · {state.workouts.filter((w) => w.folderId === f.id).length} treino(s)</span></span>
-                  <span className="row gap">
-                    <button className="ghost" onClick={() => setRenaming({ id: f.id, name: f.name })}>
-                      Renomear</button>
-                    <button className="ghost danger" onClick={() =>
-                      confirm(`Excluir a pasta "${f.name}"? Os treinos dela não são apagados, ficam sem pasta.`)
-                        && deleteFolder(f)}>Excluir</button>
-                  </span>
-                </div>}
-            </div>
-          ))}
-          {!state.folders.length && <p className="muted">Nenhuma pasta ainda.
-            Crie pastas como “Força”, “Iniciantes” ou “Hyrox” para achar o
-            treino rápido na hora de enviar.</p>}
-          <div className="row gap" style={{ marginTop: 10 }}>
-            <input className="grow" placeholder="Nome da nova pasta"
-              value={newFolder} onChange={(e) => setNewFolder(e.target.value)} />
-            <button className="primary" disabled={!newFolder.trim()} onClick={() => {
-              createFolder(newFolder); setNewFolder('') }}>+ Pasta</button>
-          </div>
-        </div>
-        <p className="muted small">{visible.length} de {state.workouts.length} treino(s)</p>
-      </>}
-      {!state.workouts.length && <div className="card">
-        <h2>Nenhum treino ainda</h2>
-        {profile?.role === 'aluno' && myCoach
-          ? <p className="muted">Aguardando o treino do seu coach {myCoach.name}. Quando ele enviar,
-              aparece aqui marcado como “do seu coach”. Você também pode criar um treino seu.</p>
-          : profile?.role === 'aluno'
-          ? <p className="muted">Vincule seu coach pelo código de convite na tela inicial para receber
-              o treino dele, ou crie um treino seu agora.</p>
-          : profile?.role === 'coach'
-          ? <p className="muted">Crie o primeiro treino e envie para os seus alunos pelo botão
-              “Enviar para alunos”.</p>
-          : <p className="muted">Crie seu primeiro treino. Os modelos prontos ajudam a montar em
-              poucos toques.</p>}
-      </div>}
-      {canLibrary && state.workouts.length > 0 && !visible.length &&
-        <div className="card"><p className="muted">{selectedStudent
-          ? `Nenhum treino enviado para ${selectedStudent.name} com esses filtros. ` +
-            'Limpe o filtro ou envie um treino para esse aluno.'
-          : 'Nenhum treino com esses filtros. Limpe a busca ou troque a pasta/etiqueta.'}</p></div>}
-      {visible.map((w) => (
-        <div className="card" key={w.id}>
-          <div className="row between"><h2>{w.name}</h2>
-            <span className="row gap wrap">
-              {w.origin === 'coach' && <span className="badge coach">Do seu coach{w.coachName ? ` · ${w.coachName}` : ''}</span>}
-              {(state.myPlan ?? []).includes(planKey(w)) &&
-                <span className="badge coach">⭐ Nos meus treinos</span>}
-              {isCoach && assignedStudentIds(w).map((id) => {
-                const st = students.find((x) => x.id === id)
-                return st ? <span className="badge student-badge" key={id}>Aluno: {st.name}</span> : null
-              })}
-              {isCond(w) && <span className="badge">Só condicionamento</span>}
-              {!isCond(w) && <span className="badge week-badge">
-                Bloco de {workoutBlockWeeks(w)} semanas
-                {hasProgression(w) ? ' · progressão' : ''}</span>}
-              <span className="badge">{EFFORTS[w.effort].label}</span>
-            </span></div>
+
+  const workoutDetail = (w: Workout) => (<>
           {canLibrary && w.origin !== 'coach' && <p className="muted small">
             {folderName(w) ? `📁 ${folderName(w)}` : 'Sem pasta'}
             {(w.tags ?? []).length ? ` · ${(w.tags ?? []).map((t) => `🏷️ ${t}`).join(' ')}` : ''}
@@ -1995,9 +1887,248 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
             placeholder="Ex.: senti o ombro no supino, posso trocar?"
             exercises={w.items.map((it) => state.exercises.find((e) => e.id === it.exerciseId)?.name ?? it.exerciseId)}
             onSend={(text, exerciseName) => onNote(text, w, exerciseName)} />}
+  </>)
+
+  return (
+    <section>
+      <h1>{canLibrary ? 'Biblioteca de treinos' : 'Seus treinos'}</h1>
+      {canLibrary && <>
+        <div className="lib-search">
+          <span className="lib-search-icon" aria-hidden="true">⌕</span>
+          <input className="search lib-search-input"
+            placeholder="Buscar por treino, exercício, aluno ou etiqueta…"
+            aria-label="Buscar na biblioteca"
+            value={q} onChange={(e) => setQ(e.target.value)} />
+          {q && <button className="lib-clear" aria-label="Limpar busca"
+            onClick={() => setQ('')}>✕</button>}
+        </div>
+        <div className="lib-row">
+          <div className="chips lib-kind">
+            {([['todos', 'Todos'], ['forca', 'Força'],
+               ['condicionamento', 'Só condicionamento']] as const).map(([v, label]) => (
+              <button key={v} className={kindFilter === v ? 'chip on' : 'chip'}
+                onClick={() => setKindFilter(v)}>{label}</button>))}
+          </div>
+          <button className={filtersOpen || activeFilters ? 'chip on lib-filters-btn' : 'chip lib-filters-btn'}
+            aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen(!filtersOpen)}>
+            Filtros{activeFilters ? ` · ${activeFilters}` : ''} {filtersOpen ? '▴' : '▾'}
+          </button>
+        </div>
+        {activeFilters > 0 && <div className="chips lib-active">
+          {selectedStudent && <button className="chip on"
+            onClick={() => setStudentFilter('todos')}>Aluno: {selectedStudent.name} ✕</button>}
+          {sentOnly && <button className="chip on"
+            onClick={() => setSentOnly(false)}>Enviados ✕</button>}
+          {folderFilter !== 'todas' && <button className="chip on"
+            onClick={() => setFolderFilter('todas')}>
+            {folderFilter === 'sem' ? 'Sem pasta'
+              : state.folders.find((f) => f.id === folderFilter)?.name} ✕</button>}
+          {tagFilter !== 'todas' && <button className="chip on"
+            onClick={() => setTagFilter('todas')}>🏷️ {tagFilter} ✕</button>}
+          {sort !== 'recentes' && <button className="chip on"
+            onClick={() => setSort('recentes')}>Nome (A–Z) ✕</button>}
+          <button className="chip" onClick={clearFilters}>Limpar tudo</button>
+        </div>}
+        {filtersOpen && <div className="card lib-panel">
+          {isCoach && <>
+            <p className="lib-panel-label">Por aluno</p>
+            <div className="chips">
+              <button className={studentFilter === 'todos' ? 'chip on' : 'chip'}
+                onClick={() => setStudentFilter('todos')}>Todos os alunos</button>
+              {students.map((st) => (
+                <button key={st.id}
+                  className={studentFilter === st.id ? 'chip on' : 'chip'}
+                  onClick={() => setStudentFilter(st.id)}>
+                  {st.name} · {assignments.filter((a) => a.studentId === st.id).length}
+                </button>))}
+            </div>
+            {!students.length && <p className="muted small">Nenhum aluno vinculado
+              ainda. Quando um aluno entrar pelo seu código e receber um treino,
+              ele aparece aqui para filtrar.</p>}
+          </>}
+          <p className="lib-panel-label">Pasta</p>
+          <div className="chips">
+            <button className={folderFilter === 'todas' ? 'chip on' : 'chip'}
+              onClick={() => setFolderFilter('todas')}>Todas as pastas</button>
+            <button className={folderFilter === 'sem' ? 'chip on' : 'chip'}
+              onClick={() => setFolderFilter('sem')}>Sem pasta</button>
+            {state.folders.map((f) => (
+              <button key={f.id} className={folderFilter === f.id ? 'chip on' : 'chip'}
+                onClick={() => setFolderFilter(f.id)}>{f.name}</button>))}
+          </div>
+          {allTags.length > 0 && <>
+            <p className="lib-panel-label">Etiqueta</p>
+            <div className="chips">
+              <button className={tagFilter === 'todas' ? 'chip on' : 'chip'}
+                onClick={() => setTagFilter('todas')}>Todas as etiquetas</button>
+              {allTags.map((t) => (
+                <button key={t} className={tagFilter === t ? 'chip on' : 'chip'}
+                  onClick={() => setTagFilter(t)}>🏷️ {t}</button>))}
+            </div>
+          </>}
+          <label className="field">Ordenar por
+            <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
+              <option value="recentes">Mais recentes</option>
+              <option value="nome">Nome (A–Z)</option>
+            </select></label>
+          {activeFilters > 0 &&
+            <button className="ghost" onClick={clearFilters}>Limpar filtros</button>}
+        </div>}
+        {state.folders.length > 0 && <div className="lib-folders" aria-label="Pastas">
+          <button className={folderFilter === 'todas' ? 'lib-folder on' : 'lib-folder'}
+            onClick={() => setFolderFilter('todas')}>
+            Todas <span>{state.workouts.length}</span></button>
+          {state.folders.map((f) => (
+            <button key={f.id}
+              className={folderFilter === f.id ? 'lib-folder on' : 'lib-folder'}
+              onClick={() => setFolderFilter(folderFilter === f.id ? 'todas' : f.id)}>
+              📁 {f.name} <span>{state.workouts.filter((w) => w.folderId === f.id).length}</span>
+            </button>))}
+          <button className={folderFilter === 'sem' ? 'lib-folder on' : 'lib-folder'}
+            onClick={() => setFolderFilter(folderFilter === 'sem' ? 'todas' : 'sem')}>
+            Sem pasta <span>{state.workouts.filter((w) => !w.folderId).length}</span></button>
+        </div>}
+        <div className="lib-shortcuts">
+          <button className={!sentOnly && studentFilter === 'todos' && sort === 'recentes' ? 'on' : ''}
+            onClick={() => { clearFilters() }}>Recentes</button>
+          {isCoach && <button className={sentOnly ? 'on' : ''}
+            onClick={() => setSentOnly(!sentOnly)}>Enviados</button>}
+          {isCoach && <button className={studentFilter !== 'todos' ? 'on' : ''}
+            onClick={() => setFiltersOpen(true)}>Por aluno</button>}
+          <span className="muted small lib-count">
+            {visible.length} de {state.workouts.length} treino(s)</span>
+        </div>
+      </>}
+      {!state.workouts.length && <div className="card">
+        <h2>Nenhum treino ainda</h2>
+        {profile?.role === 'aluno' && myCoach
+          ? <p className="muted">Aguardando o treino do seu coach {myCoach.name}. Quando ele enviar,
+              aparece aqui marcado como “do seu coach”. Você também pode criar um treino seu.</p>
+          : profile?.role === 'aluno'
+          ? <p className="muted">Vincule seu coach pelo código de convite na tela inicial para receber
+              o treino dele, ou crie um treino seu agora.</p>
+          : profile?.role === 'coach'
+          ? <p className="muted">Crie o primeiro treino e envie para os seus alunos pelo botão
+              “Enviar para alunos”.</p>
+          : <p className="muted">Crie seu primeiro treino. Os modelos prontos ajudam a montar em
+              poucos toques.</p>}
+      </div>}
+      {canLibrary && state.workouts.length > 0 && !visible.length &&
+        <div className="card"><p className="muted">{selectedStudent
+          ? `Nenhum treino enviado para ${selectedStudent.name} com esses filtros. ` +
+            'Limpe o filtro ou envie um treino para esse aluno.'
+          : 'Nenhum treino com esses filtros. Limpe a busca ou troque a pasta/etiqueta.'}</p></div>}
+      {canLibrary ? <div className="lib-list">
+        {visible.map((w) => {
+          const open = openId === w.id
+          const summary = isCond(w)
+            ? [w.warmup && 'Aquecimento', w.conditioning && 'Condicionamento',
+               w.accessories && 'Acessórios'].filter(Boolean).join(' · ')
+              || 'Treino escrito em blocos'
+            : w.items.map((it) => exerciseName(it.exerciseId)).join(' · ')
+          return <div className={open ? 'card lib-item open' : 'card lib-item'} key={w.id}>
+            <div className="lib-head">
+              <button className="lib-main" aria-expanded={open}
+                onClick={() => setOpenId(open ? null : w.id)}>
+                <span className="lib-title">{w.name}
+                  {(state.myPlan ?? []).includes(planKey(w)) &&
+                    <span className="badge coach lib-badge">⭐ Meus treinos</span>}
+                </span>
+                <span className="lib-meta">
+                  {isCond(w) ? 'Só condicionamento'
+                    : `Força · ${weekBadge(w, state)}`}
+                  {` · ${EFFORTS[w.effort].label}`}
+                  {folderName(w) ? ` · 📁 ${folderName(w)}` : ''}
+                </span>
+                <span className="lib-summary">{summary}</span>
+                {(assignedStudentIds(w).length > 0 || (w.tags ?? []).length > 0) &&
+                  <span className="lib-badges">
+                    {isCoach && assignedStudentIds(w).map((id) => {
+                      const st = students.find((x) => x.id === id)
+                      return st ? <span className="badge student-badge lib-badge" key={id}>
+                        {st.name}</span> : null
+                    })}
+                    {(w.tags ?? []).map((t) =>
+                      <span className="badge lib-badge" key={t}>🏷️ {t}</span>)}
+                  </span>}
+              </button>
+              <button className="lib-play" aria-label={`Começar ${w.name}`}
+                title="Começar" onClick={() => start(w)}>▶</button>
+              <span className="lib-chevron" aria-hidden="true">{open ? '▴' : '▾'}</span>
+            </div>
+            {open && <div className="lib-detail">{workoutDetail(w)}</div>}
+          </div>
+        })}
+      </div> : visible.map((w) => (
+        <div className="card" key={w.id}>
+          <div className="row between"><h2>{w.name}</h2>
+            <span className="row gap wrap">
+              {w.origin === 'coach' && <span className="badge coach">Do seu coach{w.coachName ? ` · ${w.coachName}` : ''}</span>}
+              {(state.myPlan ?? []).includes(planKey(w)) &&
+                <span className="badge coach">⭐ Nos meus treinos</span>}
+              {isCoach && assignedStudentIds(w).map((id) => {
+                const st = students.find((x) => x.id === id)
+                return st ? <span className="badge student-badge" key={id}>Aluno: {st.name}</span> : null
+              })}
+              {isCond(w) && <span className="badge">Só condicionamento</span>}
+              {!isCond(w) && <span className="badge week-badge">
+                Bloco de {workoutBlockWeeks(w)} semanas
+                {hasProgression(w) ? ' · progressão' : ''}</span>}
+              <span className="badge">{EFFORTS[w.effort].label}</span>
+            </span></div>
+          {workoutDetail(w)}
         </div>
       ))}
       <button className="primary big" onClick={create}>+ Novo treino</button>
+      {canLibrary && <div className="card lib-organize">
+        <button className="lib-organize-head" aria-expanded={organizeOpen}
+          onClick={() => setOrganizeOpen(!organizeOpen)}>
+          <span>Organizar biblioteca</span>
+          <span aria-hidden="true">{organizeOpen ? '▴' : '▾'}</span>
+        </button>
+        {organizeOpen && <div className="lib-organize-body">
+          {seedM10 && <div className="line">
+            <h2>Treinos padrão da planilha M10</h2>
+            <p className="muted">Só você, administrador, vê esses treinos. Outro
+              coach ou aluno só recebe se você enviar.</p>
+            <button className="ghost big" onClick={seedM10}>
+              Criar treinos padrão da planilha M10</button>
+          </div>}
+          <h2>📁 Pastas</h2>
+          {state.folders.map((f) => (
+            <div className="line" key={f.id}>
+              {renaming?.id === f.id ? <div className="row gap wrap">
+                  <input className="grow" value={renaming.name} autoFocus
+                    onChange={(e) => setRenaming({ id: f.id, name: e.target.value })} />
+                  <button className="primary" onClick={() => {
+                    renameFolder(f, renaming.name); setRenaming(null) }}>Salvar</button>
+                  <button className="ghost" onClick={() => setRenaming(null)}>Cancelar</button>
+                </div>
+              : <div className="row between gap wrap">
+                  <span><b>{f.name}</b> <span className="muted small">
+                    · {state.workouts.filter((w) => w.folderId === f.id).length} treino(s)</span></span>
+                  <span className="row gap">
+                    <button className="ghost" onClick={() => setRenaming({ id: f.id, name: f.name })}>
+                      Renomear</button>
+                    <button className="ghost danger" onClick={() =>
+                      confirm(`Excluir a pasta "${f.name}"? Os treinos dela não são apagados, ficam sem pasta.`)
+                        && deleteFolder(f)}>Excluir</button>
+                  </span>
+                </div>}
+            </div>
+          ))}
+          {!state.folders.length && <p className="muted">Nenhuma pasta ainda.
+            Crie pastas como “Força”, “Iniciantes” ou “Hyrox” para achar o
+            treino rápido na hora de enviar.</p>}
+          <div className="row gap" style={{ marginTop: 10 }}>
+            <input className="grow" placeholder="Nome da nova pasta"
+              value={newFolder} onChange={(e) => setNewFolder(e.target.value)} />
+            <button className="primary" disabled={!newFolder.trim()} onClick={() => {
+              createFolder(newFolder); setNewFolder('') }}>+ Pasta</button>
+          </div>
+        </div>}
+      </div>}
       {state.notes.length > 0 && <div className="card">
         <h2>Minhas observações</h2>
         {state.notes.slice(0, 8).map((n) => (
