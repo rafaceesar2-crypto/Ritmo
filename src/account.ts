@@ -59,7 +59,7 @@ const friendly = (msg: string) =>
   /invalid login credentials/i.test(msg) ? 'E-mail ou senha não conferem.'
   : /user already registered/i.test(msg) ? 'Este e-mail já tem conta. Tente entrar.'
   : /password should be/i.test(msg) ? 'A senha precisa ter pelo menos 6 caracteres.'
-  : /email not confirmed/i.test(msg) ? 'Confirme seu e-mail pelo link que enviamos e tente de novo.'
+  : /email not confirmed/i.test(msg) ? 'Confirme seu e-mail pelo endereço que enviamos e tente de novo.'
   : msg
 
 /** Código de convite do coach: 6 caracteres fáceis de ditar (sem 0/O, 1/I). */

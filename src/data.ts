@@ -1,7 +1,7 @@
 export type Unit = 'kg' | 'reps' | 's' | 'm' | 'cal'
 export type EffortLevel = 'leve' | 'moderado' | 'puxado' | 'limite'
 
-export interface Exercise { id: string; name: string; group: string; unit: Unit }
+export interface Exercise { id: string; name: string; group: string; unit: Unit; aliases?: string }
 export interface WorkoutExercise { exerciseId: string; sets: number; target: string; restSec: number }
 export type WorkoutKind = 'forca' | 'condicionamento'
 /** Tamanho do bloco do treino: 4 semanas (padrão em treino novo) ou 8. */
@@ -12,6 +12,8 @@ export type LoadGuide = 'leve' | 'mesma' | 'pesado' | 'percentual'
  *  anterior (ou a base, na semana 1). */
 export interface WeekOverride {
   sets?: number; target?: string; load?: LoadGuide; loadPct?: number
+  /** RPE esperado nesta semana (1 a 10, de meio em meio ponto). */
+  rpe?: number
 }
 /** Progressão por semana: exerciseId -> semana (1..8) -> ajuste. */
 export type Progression = Record<string, Record<string, WeekOverride>>
@@ -137,12 +139,14 @@ export const hasProgression = (w: Workout): boolean =>
     .some((weeks) => Object.values(weeks).some((o) => o && Object.keys(o).length))
 export interface EffectiveItem extends WorkoutExercise {
   load?: LoadGuide; loadPct?: number; adjusted: boolean
+  /** RPE definido pelo coach para esta semana (herdado das anteriores). */
+  rpe?: number; rpeDefined: boolean
 }
 /** Prescrição de um exercício numa semana: base + ajustes das semanas
  *  até ela, em ordem (semana sem ajuste herda a anterior). */
 export function effectiveItem(item: WorkoutExercise,
   progression: Progression | undefined, week: number): EffectiveItem {
-  const out: EffectiveItem = { ...item, adjusted: false }
+  const out: EffectiveItem = { ...item, adjusted: false, rpeDefined: false }
   const weeks = progression?.[item.exerciseId]
   if (!weeks) return out
   for (let w = 1; w <= week; w++) {
@@ -150,6 +154,7 @@ export function effectiveItem(item: WorkoutExercise,
     if (o.sets != null) out.sets = o.sets
     if (o.target) out.target = o.target
     if (o.load) { out.load = o.load; out.loadPct = o.loadPct }
+    if (o.rpe != null) { out.rpe = o.rpe; out.rpeDefined = true }
     out.adjusted = true
   }
   return out
@@ -172,6 +177,27 @@ export function suggestedLoad(lastLoad: string, eff: EffectiveItem): number | nu
   if (!isFinite(last) || last <= 0) return null
   return Math.round(last * (1 + eff.loadPct / 100) * 2) / 2
 }
+/** RPE base de um nível de esforço (meio da faixa), ex.: puxado = 7,5. */
+export const baseRpe = (level: EffortLevel): number => {
+  const [lo, hi] = EFFORTS[level].base; return (lo + hi) / 2
+}
+/** Atalhos de RPE no passo Semanas. */
+export const RPE_SHORTCUTS: { label: string; value: number }[] = [
+  { label: 'Leve', value: 5 }, { label: 'Moderado', value: 6.5 },
+  { label: 'Puxado', value: 7.5 }, { label: 'No limite', value: 8.5 },
+]
+/** Resumo curto da progressão de um exercício, ex.: S1 5×6 · S2 5×7 · RPE 8,5. */
+export function progressionSummary(item: WorkoutExercise,
+  progression: Progression | undefined, blockWeeks: BlockWeeks): string {
+  return Array.from({ length: blockWeeks }, (_, i) => i + 1).map((w) => {
+    const eff = effectiveItem(item, progression, w)
+    const mark = eff.load === 'pesado' ? '↑' : eff.load === 'leve' ? '↓'
+      : eff.load === 'percentual'
+        ? ` ${eff.loadPct && eff.loadPct > 0 ? '+' : ''}${eff.loadPct ?? 0}%` : ''
+    const rpe = eff.rpeDefined && eff.rpe != null ? ` · RPE ${fmtNum(eff.rpe)}` : ''
+    return `S${w} ${eff.sets}×${eff.target.replace(/ [Rr]eps?$/, '')}${mark}${rpe}`
+  }).join(' · ')
+}
 /** Limpa a progressão para salvar: só exercícios do treino, semanas do
  *  bloco e ajustes com algum campo. Devolve undefined se sobrar nada. */
 export function cleanProgression(progression: Progression | undefined,
@@ -182,36 +208,41 @@ export function cleanProgression(progression: Progression | undefined,
     const weeks = progression[it.exerciseId]; if (!weeks) continue
     const kept: Record<string, WeekOverride> = {}
     for (let w = 1; w <= blockWeeks; w++) {
-      const o = weeks[String(w)]
-      if (o && Object.keys(o).length) kept[String(w)] = o
+      const raw = weeks[String(w)]; if (!raw) continue
+      const o = { ...raw }
+      if (o.rpe != null && (!isFinite(o.rpe) || o.rpe < 1 || o.rpe > 10)) delete o.rpe
+      else if (o.rpe != null) o.rpe = Math.round(o.rpe * 2) / 2
+      if (Object.keys(o).length) kept[String(w)] = o
     }
     if (Object.keys(kept).length) out[it.exerciseId] = kept
   }
   return Object.keys(out).length ? out : undefined
 }
 
-const E: [string, string, Unit][] = [
+/* Nome principal em português; id antigo preservado quando o nome muda,
+   e o nome em inglês fica como apelido de busca. */
+const E: [string, string, Unit, string?, string?][] = [
   // Peito
   ['Supino reto com barra','Peito','kg'],['Supino inclinado com barra','Peito','kg'],['Supino com halteres','Peito','kg'],
   ['Supino inclinado com halteres','Peito','kg'],['Flexão de braço','Peito','reps'],['Flexão explosiva','Peito','reps'],
-  ['Crucifixo com halteres','Peito','kg'],['Crossover na polia','Peito','kg'],['Paralelas (dips)','Peito','reps'],
-  ['Peck deck (voador)','Peito','kg'],
+  ['Crucifixo com halteres','Peito','kg'],['Crucifixo na polia','Peito','kg','crossover-na-polia','crossover'],['Paralelas','Peito','reps','paralelas-dips','dips'],
+  ['Voador','Peito','kg','peck-deck-voador','peck deck'],
   // Costas
-  ['Levantamento terra','Costas','kg'],['Barra fixa (pull-up)','Costas','reps'],['Puxada alta na polia','Costas','kg'],
+  ['Levantamento terra','Costas','kg'],['Barra fixa','Costas','reps','barra-fixa-pull-up','pull-up pull up'],['Puxada alta na polia','Costas','kg'],
   ['Remada unilateral com halter','Costas','kg'],['Remada curvada com barra','Costas','kg'],['Remada baixa na polia','Costas','kg'],
-  ['Remada cavalinho','Costas','kg'],['Pulldown com braços retos','Costas','kg'],['Isometria queixo acima da barra','Costas','s'],
+  ['Remada cavalinho','Costas','kg'],['Puxada com braços retos','Costas','kg','pulldown-com-bracos-retos','pulldown straight arm'],['Isometria queixo acima da barra','Costas','s'],
   ['Hiperextensão lombar','Costas','reps'],
   // Pernas
   ['Agachamento livre','Pernas','kg'],['Agachamento frontal','Pernas','kg'],['Agachamento no Smith','Pernas','kg'],
-  ['Leg press 45°','Pernas','kg'],['Cadeira extensora','Pernas','kg'],['Mesa flexora','Pernas','kg'],
-  ['Stiff (terra romeno)','Pernas','kg'],['Elevação pélvica (hip thrust)','Pernas','kg'],['Afundo com halteres','Pernas','kg'],
-  ['Agachamento búlgaro','Pernas','kg'],['Step-up (subida no banco)','Pernas','kg'],['Panturrilha em pé','Pernas','kg'],
+  ['Prensa de pernas 45°','Pernas','kg','leg-press-45','leg press'],['Cadeira extensora','Pernas','kg'],['Mesa flexora','Pernas','kg'],
+  ['Terra romeno','Pernas','kg','stiff-terra-romeno','stiff romanian deadlift'],['Elevação pélvica','Pernas','kg','elevacao-pelvica-hip-thrust','hip thrust'],['Afundo com halteres','Pernas','kg'],
+  ['Agachamento búlgaro','Pernas','kg'],['Subida no banco','Pernas','kg','step-up-subida-no-banco','step-up step up'],['Panturrilha em pé','Pernas','kg'],
   ['Panturrilha sentado','Pernas','kg'],['Cadeira abdutora','Pernas','kg'],['Cadeira adutora','Pernas','kg'],
-  ['Agachamento sumô','Pernas','kg'],['Passada andando (walking lunge)','Pernas','reps'],['Box squat','Pernas','kg'],
+  ['Agachamento sumô','Pernas','kg'],['Passada andando','Pernas','reps','passada-andando-walking-lunge','walking lunge'],['Agachamento na caixa','Pernas','kg','box-squat','box squat'],
   // Ombros
   ['Desenvolvimento com barra','Ombros','kg'],['Desenvolvimento com halteres','Ombros','kg'],['Elevação lateral','Ombros','kg'],
   ['Elevação frontal','Ombros','kg'],['Crucifixo inverso','Ombros','kg'],['Encolhimento (trapézio)','Ombros','kg'],
-  ['Z-press','Ombros','kg'],['Isometria overhead','Ombros','s'],['Handstand push-up','Ombros','reps'],
+  ['Desenvolvimento sentado no chão','Ombros','kg','z-press','z-press z press'],['Isometria acima da cabeça','Ombros','s','isometria-overhead','overhead hold'],['Flexão em parada de mão','Ombros','reps','handstand-push-up','handstand push-up hspu'],
   ['Remada alta','Ombros','kg'],
   // Braços
   ['Rosca direta com barra','Braços','kg'],['Rosca alternada com halteres','Braços','kg'],['Rosca martelo','Braços','kg'],
@@ -220,57 +251,58 @@ const E: [string, string, Unit][] = [
   ['Rosca 21','Braços','kg'],
   // Core / abdômen
   ['Prancha','Abdômen','s'],['Prancha lateral','Abdômen','s'],['Abdominal supra','Abdômen','reps'],
-  ['Elevação de pernas','Abdômen','reps'],['Toes-to-bar','Abdômen','reps'],['Russian twist','Abdômen','reps'],
-  ['Dead bug','Abdômen','reps'],['Hollow hold','Abdômen','s'],['Ab wheel (rodinha)','Abdômen','reps'],
-  ['Mountain climber','Abdômen','reps'],
+  ['Elevação de pernas','Abdômen','reps'],['Pés na barra','Abdômen','reps','toes-to-bar','toes-to-bar t2b'],['Torção russa','Abdômen','reps','russian-twist','russian twist'],
+  ['Inseto morto','Abdômen','reps','dead-bug','dead bug'],['Posição canoa','Abdômen','s','hollow-hold','hollow hold'],['Rodinha abdominal','Abdômen','reps','ab-wheel-rodinha','ab wheel'],
+  ['Escalador','Abdômen','reps','mountain-climber','mountain climber'],
   // CrossFit / levantamento olímpico
-  ['Clean','CrossFit','kg'],['Power clean','CrossFit','kg'],['Snatch','CrossFit','kg'],['Power snatch','CrossFit','kg'],
-  ['Thruster','CrossFit','kg'],['Wall ball','CrossFit','reps'],['Kettlebell swing','CrossFit','kg'],
-  ['Box jump','CrossFit','reps'],['Burpee','CrossFit','reps'],['Double under','CrossFit','reps'],
-  ['Muscle-up','CrossFit','reps'],['Devil press','CrossFit','kg'],['Farmer carry','CrossFit','m'],
-  ['Overhead squat','CrossFit','kg'],['Push press','CrossFit','kg'],['Push jerk','CrossFit','kg'],
-  ['Sumo deadlift high pull','CrossFit','kg'],['Turkish get-up','CrossFit','kg'],
+  ['Clean','CrossFit','kg','clean','levantamento clean'],['Power clean','CrossFit','kg','power-clean','clean de potência'],['Arranco','CrossFit','kg','snatch','snatch'],['Arranco de potência','CrossFit','kg','power-snatch','power snatch'],
+  ['Thruster','CrossFit','kg','thruster','agachamento com desenvolvimento'],['Bola na parede','CrossFit','reps','wall-ball','wall ball'],['Balanço com kettlebell','CrossFit','kg','kettlebell-swing','kettlebell swing'],
+  ['Salto na caixa','CrossFit','reps','box-jump','box jump'],['Burpee','CrossFit','reps'],['Salto duplo de corda','CrossFit','reps','double-under','double under'],
+  ['Muscle-up','CrossFit','reps','muscle-up','subida na barra'],['Devil press','CrossFit','kg','devil-press','burpee com halteres'],['Caminhada do fazendeiro','CrossFit','m','farmer-carry','farmer carry farmer walk'],
+  ['Agachamento acima da cabeça','CrossFit','kg','overhead-squat','overhead squat ohs'],['Desenvolvimento com impulso','CrossFit','kg','push-press','push press'],['Jerk com impulso','CrossFit','kg','push-jerk','push jerk'],
+  ['Terra sumô com puxada alta','CrossFit','kg','sumo-deadlift-high-pull','sumo deadlift high pull sdhp'],['Levantamento turco','CrossFit','kg','turkish-get-up','turkish get-up tgu'],
   // Cardio
   ['Corrida','Cardio','m'],['Bike ergométrica','Cardio','cal'],['Remo ergométrico','Cardio','m'],
-  ['Air bike','Cardio','cal'],['Pular corda','Cardio','s'],['Escada (stairmaster)','Cardio','s'],
-  ['Caminhada inclinada','Cardio','s'],['Ski erg','Cardio','m'],['Corrida intervalada','Cardio','s'],
+  ['Bicicleta de braços e pernas','Cardio','cal','air-bike','air bike assault bike'],['Pular corda','Cardio','s'],['Escada','Cardio','s','escada-stairmaster','stairmaster'],
+  ['Caminhada inclinada','Cardio','s'],['Simulador de esqui','Cardio','m','ski-erg','ski erg skierg'],['Corrida intervalada','Cardio','s'],
   ['Elíptico','Cardio','s'],
   // Mobilidade
   ['Alongamento de posterior','Mobilidade','s'],['Mobilidade de quadril','Mobilidade','s'],
-  ['Mobilidade de ombro com bastão','Mobilidade','s'],['Cat-cow (gato-vaca)','Mobilidade','reps'],
+  ['Mobilidade de ombro com bastão','Mobilidade','s'],['Gato-vaca','Mobilidade','reps','cat-cow-gato-vaca','cat-cow cat cow'],
   ['90/90 de quadril','Mobilidade','s'],['Alongamento de peitoral na parede','Mobilidade','s'],
 ]
 
 export const GROUPS = [...new Set(E.map((e) => e[1]))]
 export const slug = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-export const seedExercises = (): Exercise[] => E.map(([name, group, unit]) => ({ id: slug(name), name, group, unit }))
+export const seedExercises = (): Exercise[] => E.map(([name, group, unit, id, aliases]) =>
+  ({ id: id ?? slug(name), name, group, unit, aliases }))
 
 const item = (name: string, sets: number, target: string, restSec = 60): WorkoutExercise =>
-  ({ exerciseId: slug(name), sets, target, restSec })
+  ({ exerciseId: seedExercises().find((e) => e.name === name)?.id ?? slug(name), sets, target, restSec })
 
 export const TEMPLATES: { name: string; desc: string; effort: EffortLevel; items: WorkoutExercise[] }[] = [
   { name: 'Iniciante na academia', desc: 'Corpo todo, simples e seguro', effort: 'moderado', items: [
-    item('Leg press 45°', 3, '10 reps'), item('Supino com halteres', 3, '10 reps'),
-    item('Puxada alta na polia', 3, '10 reps'), item('Elevação lateral', 2, '12 reps'), item('Prancha', 3, '30 s')] },
+    item('Prensa de pernas 45°', 3, '10 Reps'), item('Supino com halteres', 3, '10 Reps'),
+    item('Puxada alta na polia', 3, '10 Reps'), item('Elevação lateral', 2, '12 Reps'), item('Prancha', 3, '30 s')] },
   { name: 'Peito e tríceps', desc: 'O clássico de segunda-feira', effort: 'puxado', items: [
-    item('Supino reto com barra', 4, '8 reps', 90), item('Supino inclinado com halteres', 3, '10 reps'),
-    item('Crossover na polia', 3, '12 reps'), item('Tríceps na polia', 3, '12 reps'), item('Tríceps testa', 3, '10 reps')] },
+    item('Supino reto com barra', 4, '8 Reps', 90), item('Supino inclinado com halteres', 3, '10 Reps'),
+    item('Crucifixo na polia', 3, '12 Reps'), item('Tríceps na polia', 3, '12 Reps'), item('Tríceps testa', 3, '10 Reps')] },
   { name: 'Costas e bíceps', desc: 'Puxadas e remadas', effort: 'puxado', items: [
-    item('Puxada alta na polia', 4, '10 reps'), item('Remada baixa na polia', 3, '10 reps'),
-    item('Remada unilateral com halter', 3, '10 reps'), item('Rosca direta com barra', 3, '10 reps'),
-    item('Rosca martelo', 3, '12 reps')] },
+    item('Puxada alta na polia', 4, '10 Reps'), item('Remada baixa na polia', 3, '10 Reps'),
+    item('Remada unilateral com halter', 3, '10 Reps'), item('Rosca direta com barra', 3, '10 Reps'),
+    item('Rosca martelo', 3, '12 Reps')] },
   { name: 'Pernas completo', desc: 'Quadríceps, posterior e panturrilha', effort: 'puxado', items: [
-    item('Agachamento livre', 4, '8 reps', 90), item('Leg press 45°', 3, '10 reps'),
-    item('Stiff (terra romeno)', 3, '10 reps'), item('Mesa flexora', 3, '12 reps'), item('Panturrilha em pé', 4, '15 reps')] },
+    item('Agachamento livre', 4, '8 Reps', 90), item('Prensa de pernas 45°', 3, '10 Reps'),
+    item('Terra romeno', 3, '10 Reps'), item('Mesa flexora', 3, '12 Reps'), item('Panturrilha em pé', 4, '15 Reps')] },
   { name: 'Força estilo CrossFit', desc: 'Levantamentos e ginástica', effort: 'limite', items: [
-    item('Power clean', 5, '3 reps', 120), item('Agachamento frontal', 4, '5 reps', 90),
-    item('Barra fixa (pull-up)', 4, '6 reps'), item('Kettlebell swing', 3, '15 reps'), item('Toes-to-bar', 3, '10 reps')] },
+    item('Power clean', 5, '3 Reps', 120), item('Agachamento frontal', 4, '5 Reps', 90),
+    item('Barra fixa', 4, '6 Reps'), item('Balanço com kettlebell', 3, '15 Reps'), item('Pés na barra', 3, '10 Reps')] },
 ]
 
 export function initialState(): AppState {
   return {
     exercises: seedExercises(), workouts: [], folders: [], sessions: [], feedback: [], notes: [],
-    theme: 'sistema', blockStart: new Date().toISOString().slice(0, 10), blockName: 'Meu bloco',
+    theme: 'escuro', blockStart: new Date().toISOString().slice(0, 10), blockName: 'Meu bloco',
     blockWeeks: 4,
     person: emptyPerson(), measurements: [], myPlan: [], myPlanOff: [],
   }
@@ -295,10 +327,10 @@ export function daysToExpire(endIso: string): number {
 
 /* ---------------- Treinos padrão da planilha M10 (só admin) ---------------- */
 const m10Item = (exerciseId: string, sets: number, reps: number, restSec: number): WorkoutExercise =>
-  ({ exerciseId, sets, target: `${reps} reps`, restSec })
+  ({ exerciseId, sets, target: `${reps} Reps`, restSec })
 /** Exercício que não existe na biblioteca padrão e nasce junto com o seed. */
 export const M10_EXTRA_EXERCISES: Exercise[] = [
-  { id: 'lateral-squat', name: 'Lateral squat', group: 'Pernas', unit: 'kg' },
+  { id: 'lateral-squat', name: 'Agachamento lateral', group: 'Pernas', unit: 'kg', aliases: 'lateral squat' },
 ]
 export interface M10Seed { workout: Omit<Workout, 'id' | 'folderId'>; tags: string[] }
 export const M10_FOLDER = 'Planilha M10'
@@ -313,14 +345,14 @@ export const M10_WORKOUTS: M10Seed[] = [
     m10Item('step-up-subida-no-banco', 4, 8, 60), m10Item('paralelas-dips', 4, 8, 60)] } },
   { tags: ['condicionamento'], workout: { name: 'Condicionamento alta intensidade',
     kind: 'condicionamento', effort: 'puxado', items: [],
-    conditioning: '4 rounds, descanso de 2 min entre rounds: 15 cal Ski + 15 Burpee. Volume médio, intensidade alta.' } },
+    conditioning: '4 rodadas, descanso de 2 min entre rodadas: 15 cal no simulador de esqui + 15 burpees. Volume médio, intensidade alta.' } },
   { tags: ['condicionamento'], workout: { name: 'Condicionamento moderado EMOM',
     kind: 'condicionamento', effort: 'moderado', items: [],
-    conditioning: 'EMOM 20 min, um exercício por minuto, ritmo forte e sustentável: min 1 = 12 cal remo, min 2 = 12 cal bike, min 3 = 200m corrida, min 4 = descanso.' } },
+    conditioning: 'EMOM 20 min, um exercício por minuto, ritmo forte e sustentável: min 1 = 12 cal remo, min 2 = 12 cal bicicleta, min 3 = 200m corrida, min 4 = descanso.' } },
   { tags: ['condicionamento'], workout: { name: 'Condicionamento baixa intensidade',
     kind: 'condicionamento', effort: 'leve', items: [],
-    conditioning: '6 rounds, descanso de 60s entre rounds, ritmo contínuo: 20m sled push + 20m sled pull + 40m farmer walk.' } },
-  { tags: ['acessórios'], workout: { name: 'Acessórios e core',
+    conditioning: '6 rodadas, descanso de 60s entre rodadas, ritmo contínuo: 20m empurrando o trenó + 20m puxando o trenó + 40m caminhada do fazendeiro.' } },
+  { tags: ['acessórios'], workout: { name: 'Acessórios e abdômen',
     kind: 'condicionamento', effort: 'moderado', items: [],
-    accessories: '3 sets: 10 strict toes-to-bar, 10 step down, 10 reverse GHD, max push up. Descanso 60-90s no fim. Depois core 3x circuito sem descanso: 10 body saw, 10 woodchopper cada lado, 20 V-up, 20 Russian twist.' } },
+    accessories: '3 Sets: 10 pés na barra estritos, 10 descidas do banco, 10 extensões reversas no GHD, máximo de flexões. Descanso 60-90s no fim. Depois abdômen, 3x circuito sem descanso: 10 serras corporais, 10 lenhadores de cada lado, 20 abdominais em V, 20 torções russas.' } },
 ]

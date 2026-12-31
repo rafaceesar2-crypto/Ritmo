@@ -943,7 +943,8 @@ grant select, insert, update, delete on public.my_workouts to authenticated;
 -- Progressão por semana + bloco de 4 ou 8 semanas — mesmo conteúdo de
 -- supabase/migracao-progressao.sql; aqui vai junto para instalação
 -- nova. Treino antigo entra como bloco de 8; treino novo nasce em 4
--- pelo app. Nenhuma tabela nova: as políticas existentes valem.
+-- pelo aplicativo. O RPE por semana viaja dentro da progressão
+-- (JSON), sem coluna nova. Nenhuma tabela nova: as políticas existentes valem.
 -- =====================================================================
 
 -- 1. Treino: tamanho do bloco + progressão ------------------------------

@@ -40,19 +40,21 @@ Com o banco conectado (Supabase, passo a passo abaixo), o Ritmo ganha contas:
   **código de convite** de 6 caracteres (fica na aba **Alunos**). Ele monta
   treinos no fluxo guiado de sempre e, ao salvar, escolhe para quais alunos
   enviar (um, vários ou todos). Também dá para enviar depois, em
-  **Treinos → Enviar p/ alunos**, e editar treinos já criados.
+  **Treinos → Enviar para alunos**, e editar treinos já criados.
   - **Bloco de 4 ou 8 semanas**: o treino novo nasce em bloco de 4
     semanas (padrão da planilha) e o coach pode trocar para 8 no passo
     **Semanas** da criação; o envio vale pelo tamanho do bloco do treino
     (o coach pode ajustar a data de início ao enviar). Faltando 7 dias
     ou menos para vencer — ou já vencido — o coach vê o aviso na aba
-    **Alunos** e na tela inicial, e o aluno vê o aviso no app dele pedindo
+    **Alunos** e na tela inicial, e o aluno vê o aviso no aplicativo dele pedindo
     para falar com o coach. O coach renova com um toque, pelo mesmo
     tamanho (**Renovar +4 sem.** ou **+8 sem.**).
   - **Progressão por semana**: no passo **Semanas**, o coach ajusta só o
-    que muda em cada semana de cada exercício — séries, repetições/meta
-    e orientação de carga (mais leve, mesma carga, mais pesado ou
-    percentual, com a carga sugerida calculada da última registrada).
+    que muda em cada semana de cada exercício — Sets, Reps/meta,
+    orientação de carga (mais leve, mesma carga, mais pesado ou
+    percentual, com a carga sugerida calculada da última registrada)
+    e **RPE esperado da semana** (de meio em meio ponto, com atalhos
+    Leve/Moderado/Puxado/No limite; a descarga baixa o RPE).
     Semana sem ajuste herda a anterior. Modelos prontos num toque:
     sobe e volta mais pesado (6→7→8→6, repetindo no bloco de 8) e
     descarga na última semana, além de copiar a semana anterior. Para
@@ -200,7 +202,9 @@ São três contas gratuitas. Faça nesta ordem:
      semanas. Sem ela, o app segue funcionando e o treino com
      progressão fica só neste aparelho, com aviso na tela ao salvar.
      Quem rodar o `schema.sql` atual já recebe tudo junto e não
-     precisa da migração.
+     precisa da migração. O RPE por semana, as perguntas frequentes, a
+     busca de exercícios e a localização pt-BR **não pedem migração
+     nova**: o RPE viaja dentro da progressão que essa migração criou.
 3. Vá em **Settings → API** e copie dois valores: a **Project URL** e a
    chave **anon public**. Você vai usar os dois na Vercel.
 4. (Recomendado para teste) Em **Authentication → Providers → Email**,
@@ -345,8 +349,11 @@ com texto livre de spam: título e texto são montados no servidor.
   demonstração a seleção fica só neste aparelho.
 - **Treinos / Biblioteca**: para **coach e administrador**, a aba vira
   biblioteca: pastas (criar, renomear, excluir sem apagar treinos),
-  etiquetas livres por treino, busca pelo nome, filtros por tipo, pasta
-  e etiqueta, ordenação por mais recentes ou nome, duplicar e mover de
+  etiquetas livres por treino, busca pelo nome, filtros por tipo, pasta,
+  etiqueta e **aluno** (só coach: usa os alunos reais vinculados pelo
+  código e os envios existentes; treino enviado para mais de um aluno
+  aparece no filtro de cada um, com banner de filtro ativo e limpar num
+  toque), ordenação por mais recentes ou nome, duplicar e mover de
   pasta. Pastas, etiquetas e os treinos do coach sincronizam na conta,
   então a biblioteca é a mesma no celular e no PC; cada coach só vê a
   própria biblioteca. **Aluno** continua criando e editando os próprios
@@ -357,31 +364,31 @@ com texto livre de spam: título e texto são montados no servidor.
   dos Meus treinos do aparelho.
 - **Treinos padrão da planilha M10** (só administrador): botão na aba
   **Admin** e na biblioteca do admin cria Força 1, Força 2, os três
-  condicionamentos e Acessórios e core na pasta "Planilha M10", com
+  condicionamentos e Acessórios e abdômen na pasta "Planilha M10", com
   etiquetas força/condicionamento/acessórios. São treinos da conta do
-  admin: só ele vê, e outro coach ou aluno só recebe se o admin enviar
+  administrador: só ele vê, e outro coach ou aluno só recebe se ele enviar
   para um aluno vinculado. O botão é idempotente por nome: rodar de
   novo não duplica.
-- **Admin** (só administrador): visão geral com contadores, lista de
+- **Administração** (só administrador): visão geral com contadores, lista de
   usuários e gestão de contas (perfil, administrador, remoção).
 - **Alunos** (só coach): código de convite, avisos de bloco vencendo com
   renovação, observações dos alunos, lista de alunos e ficha de cada um
   (evolução, PRs, comentários, ajustes).
 - **Criação guiada**: primeiro o **tipo do treino** — **Força** (modelo
-  pronto, copiar ou do zero → nome → exercícios → séries/descanso →
+  pronto, copiar ou do zero → nome → exercícios (por busca, sem lista completa) → Sets/descanso →
   **Semanas** → esforço esperado → **Complementos** → revisar) ou **Só
   condicionamento** (nome → blocos escritos → esforço → revisar, sem
   carga nem evolução nem progressão; no registro a pessoa conclui com
   esforço e observação). Editar um treino permite converter o tipo.
 - **Semanas (progressão)**: bloco de **4 semanas** como padrão do treino
   novo, ou 8, escolhido na montagem. Cartões por exercício, sem tabela
-  gigante: escolhe a semana e ajusta séries, meta e carga só do que
+  gigante: escolhe a semana e ajusta Sets, meta, carga e RPE só do que
   muda; o resumo de cada cartão mostra a linha inteira (ex.: S1 5×6 ·
   S2 5×7 · S3 5×8 · S4 5×6↑). O esforço esperado se adapta ao tamanho
   do bloco, subindo aos poucos e aliviando na última semana.
 - **Blocos complementares**: cada treino pode ter **Aquecimento**,
   **Condicionamento** e **Acessórios** em texto livre de orientação
-  (ex.: EMOM, rounds, accessory work), sem registro de evolução. O
+  (ex.: EMOM, rodadas, trabalho acessório), sem registro de evolução. O
   aquecimento é pedido no fluxo; deixar vazio gera um aviso amigável,
   com a opção consciente de continuar sem. Bloco vazio não aparece
   para o aluno; copiar/duplicar e enviar para alunos leva os blocos junto.
@@ -393,21 +400,42 @@ com texto livre de spam: título e texto são montados no servidor.
   panturrilhas, sem dobras), com comparação automática com a avaliação
   anterior. O coach vinculado vê foto, idade, peso, altura, IMC e
   medidas na ficha do aluno.
-- **Registro série a série**: cargas pré-preenchidas com a última vez e
-  um botão grande **"Concluir série"** em cada série (alvo fácil com a
-  mão suada; tocar no número da série continua funcionando, e tocar de
-  novo desfaz). Concluir dispara o timer de descanso automático
+- **Registro Set a Set**: cargas pré-preenchidas com a última vez e
+  um botão grande **"Concluir série"** em cada Set (alvo fácil com a
+  mão suada; tocar no número do Set continua funcionando, e tocar de
+  novo desfaz). Concluir dispara o cronômetro de descanso automático
   (pausar, −15s/+15s, pular, vibração e som no fim); ao fechar um
   exercício, a tela aponta o próximo ou a finalização do treino.
   Esforço realizado comparado ao esperado.
 - **Exercícios**: biblioteca com busca e grupos em linguagem leiga, criação
-  de exercício novo.
+  de exercício novo. Na criação/edição do treino não há lista completa:
+  escolhidos no topo, busca em destaque com resultados só depois de
+  digitar, filtro de grupo discreto e atalho para criar exercício novo.
+  A busca entende o nome em português e apelidos consagrados em inglês
+  (ex.: pull-up acha barra fixa).
 - **Evolução**: gráfico do bloco (esforço feito × faixa esperada) com
   leitura de evolução/fadiga, progresso por exercício e histórico.
 - **PRs**: maiores valores por exercício, automáticos, com busca e ordenação.
-- **Ajustes**: sua conta (perfil, código do coach, sair), tema
-  claro/escuro/sistema, bloco de treino, seção "Sua opinião" e restauração
-  dos dados do aparelho.
+- **Ajustes**: sua conta (perfil, código do coach, sair), item discreto
+  **Perguntas frequentes** abrindo tela própria com busca e 16 perguntas
+  em linguagem simples (RPE, PR, blocos, coach, notificações, privacidade
+  e contato do administrador), notificações, tema claro/escuro/sistema,
+  bloco de treino, seção "Sua opinião" e restauração dos dados do aparelho.
+- **Identidade visual**: tema escuro grafite-esverdeado como padrão,
+  verde claro vivo nas ações e no sucesso, violeta com presença em faixa
+  de identidade, selos de semana, aba ativa, estados selecionados,
+  gráficos secundários e destaques de conquista; sem laranja, com alerta
+  âmbar e erro vermelho sempre acompanhados de texto. Tema claro
+  correspondente em creme, verde fechado e violeta fechado. Ícone
+  kettlebell/R em creme, violeta e verde sobre grafite, e só duas imagens
+  de conceito (capa noturna no Início e kettlebell na biblioteca).
+- **Idioma**: interface em **português brasileiro**, mantendo em inglês só
+  os termos consagrados que o Rafael pediu: **coach, workout, Sets, Reps
+  e RPE** (e PR, explicado nas perguntas frequentes). Os textos ficam
+  organizados em `src/textos.ts` por idioma, prontos para o inglês entrar
+  como segundo idioma depois, sem trocar agora. O contato do administrador
+  do FAQ é configurável em `CONTATO_ADMIN` nesse arquivo; vazio, o FAQ
+  avisa e direciona para "Sua opinião".
 
 ## Estrutura
 
@@ -415,7 +443,8 @@ com texto livre de spam: título e texto são montados no servidor.
 src/
   App.tsx       telas e fluxos (inclui login, aba Alunos e envio de treino)
   account.ts    contas coach/aluno: cadastro, vínculo, envio, sessões
-  data.ts       tipos, biblioteca de exercícios, modelos de treino, esforço esperado (app começa sem treinos)
+  data.ts       tipos, biblioteca de exercícios, modelos de treino, esforço esperado (aplicativo começa sem treinos)
+  textos.ts     textos da interface por idioma (pt-BR; inglês depois) e perguntas frequentes
   store.ts      estado salvo no aparelho (localStorage)
   supabase.ts   conexão opcional com o Supabase (desligada sem variáveis)
   push.ts       notificações neste aparelho (ativar/desativar, lembrete)

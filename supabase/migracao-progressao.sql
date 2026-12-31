@@ -12,8 +12,8 @@
 --                           como 8, igual ao que já valia.
 --   workouts.progression    progressão semana a semana dos exercícios
 --                           de força, em JSON: por exercício e semana,
---                           o que muda (séries, meta, orientação de
---                           carga). Semana sem ajuste herda a anterior;
+--                           o que muda (Sets, meta, orientação de
+--                           carga e RPE esperado da semana). Semana sem ajuste herda a anterior;
 --                           o app resolve isso, o banco só guarda.
 --   assignments.block_weeks tamanho do bloco do envio ao aluno. A data
 --                           de fim já respeita o tamanho; esta coluna

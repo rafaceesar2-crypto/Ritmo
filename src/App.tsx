@@ -2,16 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AppState, BlockWeeks, EFFORTS, EffortLevel, Exercise, GROUPS, LOAD_GUIDES,
   LoadGuide, M10_EXTRA_EXERCISES,
-  M10_FOLDER, M10_WORKOUTS, MEASURE_FIELDS, Measurement,
+  M10_FOLDER, M10_WORKOUTS, MEASURE_FIELDS, Measurement, seedExercises,
   PersonProfile, Progression, Session, SetLog, TEMPLATES, WeekOverride,
   Workout, WorkoutExercise,
   WorkoutFolder, WorkoutKind,
-  ageFrom, bmiOf, blockEndDate, cleanProgression, currentWeek, daysToExpire,
-  effectiveItem, emptyPerson,
+  RPE_SHORTCUTS, ageFrom, baseRpe, bmiOf, blockEndDate, cleanProgression,
+  currentWeek, daysToExpire, effectiveItem, emptyPerson,
   expectedEffort, fmtNum, hasProgression, initialState, loadGuideText,
+  progressionSummary,
   parseHeightCm, parseNum, slug, suggestedLoad, workoutBlockWeeks,
 } from './data'
 import { useAppState } from './store'
+import { CONTATO_ADMIN, textos } from './textos'
 import { pushFeedback, supabaseEnabled } from './supabase'
 import {
   PushState, ReminderPrefs, defaultReminder, disablePush, enablePush,
@@ -43,6 +45,9 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'prs', label: 'PRs', icon: '★' }, { id: 'ajustes', label: 'Ajustes', icon: '⚙' },
 ]
 const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+/** Busca de exercício pelo nome em português ou apelido em inglês. */
+const exerciseMatches = (e: Exercise, q: string) =>
+  norm(e.name).includes(norm(q)) || norm(e.aliases ?? '').includes(norm(q))
 const fmtDate = (iso: string) => new Date(iso + 'T12:00:00').toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' })
 const uid = () => Math.random().toString(36).slice(2, 10)
 const todayIso = () => new Date().toISOString().slice(0, 10)
@@ -182,7 +187,7 @@ export default function App() {
         void syncPushSubscription(userId)
         let remoteMeasures: Measurement[] = []
         try { remoteMeasures = await fetchMeasurements(userId) }
-        catch { setToast('Não consegui puxar suas medidas da conta agora. Confira a conexão e reabra o app.') }
+        catch { setToast('Não consegui puxar suas medidas da conta agora. Confira a conexão e reabra o aplicativo.') }
         if (!alive) return
         // Mescla campo a campo: campo vazio de um lado nunca apaga o
         // preenchido do outro. O que só existe neste aparelho (ex.:
@@ -335,7 +340,7 @@ export default function App() {
           if (!alive) return
           if (ownFailed) setToast('Um treino seu ficou só neste aparelho. ' +
             'Confira a conexão e a migração supabase/migracao-progressao.sql, ' +
-            'e tente de novo ao reabrir o app.')
+            'e tente de novo ao reabrir o aplicativo.')
           setState((st) => ({ ...st,
             workouts: mergeWorkouts(st.workouts, workouts),
             exercises: ensureExercises(st.exercises, workouts) }))
@@ -546,7 +551,11 @@ export default function App() {
     let workouts = [...state.workouts]
     let created = 0
     for (const seed of M10_WORKOUTS) {
-      const existing = workouts.find((w) => w.origin !== 'coach' && norm(w.name) === norm(seed.workout.name))
+      const existing = workouts.find((w) => w.origin !== 'coach' &&
+        (norm(w.name) === norm(seed.workout.name) ||
+          // Nome antigo em inglês, de antes da localização.
+          (seed.workout.name === 'Acessórios e abdômen' &&
+            norm(w.name) === norm('Acessórios e core'))))
       const base: Workout = existing
         ? { ...existing, folderId: folder.id,
             tags: [...new Set([...(existing.tags ?? []), ...seed.tags])] }
@@ -630,7 +639,7 @@ export default function App() {
   const tabs = [
     ...TABS.slice(0, 5),
     ...(isCoach ? [{ id: 'alunos' as Tab, label: 'Alunos', icon: '👥' }] : []),
-    ...(profile?.isAdmin ? [{ id: 'admin' as Tab, label: 'Admin', icon: '🛡️' }] : []),
+    ...(profile?.isAdmin ? [{ id: 'admin' as Tab, label: 'Administração', icon: '🛡️' }] : []),
     TABS[5],
     { id: 'perfil' as Tab, label: 'Perfil', icon: '👤' },
   ]
@@ -656,8 +665,8 @@ export default function App() {
       <header className="top">
         <div className="logo"><img className="logo-img" src="/icons/icon-192.png" alt="" /> Ritmo</div>
         <div className="muted small">
-          {profile ? <>{profile.name} · <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}{profile.isAdmin ? ' · Admin' : ''}</b> · </> : null}
-          Semana {week} de {state.blockWeeks ?? 8}
+          {profile ? <>{profile.name} · <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}{profile.isAdmin ? ' · Administração' : ''}</b> · </> : null}
+          <span className="badge week-badge">Semana {week} de {state.blockWeeks ?? 8}</span>
         </div>
       </header>
       <main>
@@ -670,6 +679,8 @@ export default function App() {
           ? <SendWorkout workout={sending} coachId={userId} students={students}
               refreshStudents={async () => setStudents(await fetchStudents(userId))}
               onDone={(remoteId, count) => {
+                void fetchCoachAssignments(userId, students)
+                  .then(setCoachAssignments).catch(() => {})
                 setState((st) => ({ ...st,
                   workouts: st.workouts.map((w) =>
                     w.id === sending.id ? { ...w, remoteId } : w),
@@ -727,6 +738,7 @@ export default function App() {
                 } }} />}
               {tab === 'treinos' && <Workouts state={state} start={setActiveWorkout} create={() => setCreating(true)}
                 isCoach={isCoach} canLibrary={canLibrary} profile={profile} myCoach={myCoach}
+                students={students} assignments={coachAssignments}
                 edit={setEditing} send={setSending}
                 onNote={(text, w, exerciseName) => void addNote(text, w, exerciseName)}
                 remove={(w) => void removeWorkout(w)}
@@ -789,7 +801,7 @@ function Admin({ myId, toast, seedM10 }: { myId: string; toast: (t: string) => v
     catch (e) { toast(e instanceof Error ? e.message : 'Não deu certo. Tente de novo.') }
     setBusy(false)
   }
-  if (error) return <div className="card alert"><h2>Admin</h2><p>{error}</p>
+  if (error) return <div className="card alert"><h2>Administração</h2><p>{error}</p>
     <button className="ghost" onClick={() => void load()}>Tentar de novo</button></div>
   if (!data) return <div className="card"><p className="muted">Carregando a visão geral…</p></div>
   const stats: [string, number][] = [
@@ -797,7 +809,7 @@ function Admin({ myId, toast, seedM10 }: { myId: string; toast: (t: string) => v
     ['Sessões registradas', data.sessions], ['Comentários e observações', data.comments],
   ]
   return <>
-    <h1>Admin 🛡️</h1>
+    <h1>Administração 🛡️</h1>
     <div className="card">
       <h2>Treinos padrão da planilha M10</h2>
       <p className="muted">Cria Força 1, Força 2, os três condicionamentos e
@@ -823,7 +835,7 @@ function Admin({ myId, toast, seedM10 }: { myId: string; toast: (t: string) => v
             <div>
             <b>{u.name}</b>{u.id === myId ? ' (você)' : ''}{' '}
             <span className="badge">{u.role === 'coach' ? 'Coach' : 'Aluno'}</span>{' '}
-            {u.isAdmin && <span className="badge coach">Admin</span>}
+            {u.isAdmin && <span className="badge coach">Administração</span>}
             <div className="muted small">
               Desde {fmtDate(u.createdAt.slice(0, 10))}
               {u.role === 'coach' && <> · código <b className="code-inline">{u.inviteCode ?? '—'}</b>
@@ -839,10 +851,10 @@ function Admin({ myId, toast, seedM10 }: { myId: string; toast: (t: string) => v
             Virar {u.role === 'coach' ? 'aluno' : 'coach'}</button>
           {u.id !== myId && <button className="ghost" disabled={busy}
             onClick={() => setConfirm({ user: u, action: 'admin' })}>
-            {u.isAdmin ? 'Tirar admin' : 'Tornar admin'}</button>}
+            {u.isAdmin ? 'Tirar administração' : 'Tornar administrador'}</button>}
           {u.id !== myId && <button className="ghost danger" disabled={busy}
             onClick={() => setConfirm({ user: u, action: 'remove' })}>
-            Remover do app</button>}
+            Remover do aplicativo</button>}
         </div>
         {confirm?.user.id === u.id && <div className="note-box">
           <p className="small">
@@ -889,7 +901,7 @@ function Admin({ myId, toast, seedM10 }: { myId: string; toast: (t: string) => v
           Desfazer remoção</button>
       </div>)}
     </div>}
-    <p className="muted small">Remover do app apaga o perfil e os dados da pessoa
+    <p className="muted small">Remover do aplicativo apaga o perfil e os dados da pessoa
       no Ritmo. A conta de login em si continua no Supabase; para apagar de
       vez, use o painel em Authentication → Users.</p>
   </>
@@ -903,9 +915,11 @@ function mergeWorkouts(local: Workout[], remote: Workout[]): Workout[] {
 /** Exercícios personalizados do coach ganham nome legível no aparelho do aluno. */
 function ensureExercises(local: Exercise[], workouts: Workout[]): Exercise[] {
   const known = new Set(local.map((e) => e.id))
+  const padrao = new Map([...seedExercises(), ...M10_EXTRA_EXERCISES]
+    .map((e) => [e.id, e]))
   const missing = workouts.flatMap((w) => w.items.map((i) => i.exerciseId))
     .filter((id, i, all) => !known.has(id) && all.indexOf(id) === i)
-    .map((id) => ({
+    .map((id) => padrao.get(id) ?? ({
       id, group: 'Do coach', unit: 'kg' as const,
       name: id.replace(/-[a-z0-9]{4}$/, '').replace(/-/g, ' ')
         .replace(/^./, (c) => c.toUpperCase()),
@@ -940,7 +954,7 @@ function LoginScreen({ toast, demo, initialMode, onDone }: {
       if (mode === 'criar') {
         const r = await signUp(email.trim(), password, name.trim(), role)
         toast(r.needsEmailConfirm
-          ? 'Conta criada! Confirme pelo link no seu e-mail e depois entre.'
+          ? 'Conta criada! Confirme pelo endereço enviado ao seu e-mail e depois entre.'
           : 'Conta criada. Bem-vindo(a) ao Ritmo!')
         if (r.needsEmailConfirm) setMode('entrar')
         else onDone()
@@ -1049,7 +1063,7 @@ function SendWorkout({ workout, coachId, students, refreshStudents, onDone, onCa
       </> : <div className="card">
         <p>Você ainda não tem alunos vinculados.</p>
         <p className="muted">Na aba <b>Alunos</b> está seu código de convite: passe para o aluno,
-          ele digita no app dele e vocês ficam vinculados. O treino fica salvo e você
+          ele digita no aplicativo dele e vocês ficam vinculados. O treino fica salvo e você
           envia depois, em Treinos.</p>
       </div>}
       {error && <p className="warn">{error}</p>}
@@ -1475,6 +1489,12 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
   const [peek, setPeek] = useState<Record<string, number>>({})
   return (
     <section>
+      <figure className="card concept-cover">
+        <img src="/images/capa-noturna.webp" alt="" />
+        <figcaption>Treino com direção
+          <span>Constância, esforço certo e acompanhamento de perto.</span>
+        </figcaption>
+      </figure>
       <h1>O que você vai treinar hoje?</h1>
       {profile?.role === 'aluno' && expiringMine.map((w) => (
         <div className="card alert" key={w.id}>
@@ -1557,9 +1577,11 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
                         return (
                         <li key={j}>
                           <span>{state.exercises.find((e) => e.id === it.exerciseId)?.name ?? it.exerciseId}</span>
-                          <b>{eff.sets}×{eff.target.replace(' reps', '')}
+                          <b>{eff.sets}×{eff.target.replace(/ [Rr]eps?$/, '')}
                             <span className="muted"> · descanso {eff.restSec}s
-                              {guide ? ` · ${guide}` : ''}</span></b>
+                              {guide ? ` · ${guide}` : ''}
+                              {eff.rpeDefined && eff.rpe != null
+                                ? ` · RPE ${fmtNum(eff.rpe)}` : ''}</span></b>
                         </li>
                         )
                       })}
@@ -1609,8 +1631,10 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
               const guide = loadGuideText(eff)
               return (
               <li key={i}><span>{state.exercises.find((e) => e.id === it.exerciseId)?.name}</span>
-                <b>{eff.sets}×{eff.target.replace(' reps', '')}
-                  {guide && <span className="muted"> · {guide}</span>}</b></li>
+                <b>{eff.sets}×{eff.target.replace(/ [Rr]eps?$/, '')}
+                  {guide && <span className="muted"> · {guide}</span>}
+                  {eff.rpeDefined && eff.rpe != null &&
+                    <span className="muted"> · RPE {fmtNum(eff.rpe)}</span>}</b></li>
               )
             })}
           </ul>}
@@ -1686,7 +1710,7 @@ function Hub({ state, week, go }: { state: AppState; week: number; go: (t: Tab) 
   const prs = prMap(state)
   const latestPr = Object.entries(prs).sort((a, b) => b[1].date.localeCompare(a[1].date))[0]
   return <>
-    <h2>Seu hub</h2>
+    <h2>Seu painel</h2>
     <div className="grid2">
       <button className="card pick" onClick={() => go('perfil')}>
         <b>{person.weightKg ? `${fmtNum(person.weightKg)} kg` : 'Peso e IMC'}</b>
@@ -1714,11 +1738,13 @@ function Hub({ state, week, go }: { state: AppState; week: number; go: (t: Tab) 
 
 /* ---------------- Treinos (biblioteca do coach/admin) ---------------- */
 function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, myCoach,
+  students, assignments,
   edit, send, onNote, duplicate, togglePlan, updateLibrary, createFolder, renameFolder,
   deleteFolder, seedM10 }: {
   state: AppState; start: (w: Workout) => void; create: () => void
   remove: (w: Workout) => void; isCoach: boolean; canLibrary: boolean
   profile: Profile | null; myCoach: { id: string; name: string } | null
+  students: StudentInfo[]; assignments: AssignmentInfo[]
   edit: (w: Workout) => void; send: (w: Workout) => void
   onNote: (text: string, w: Workout, exerciseName?: string) => void
   duplicate: (w: Workout) => void
@@ -1733,6 +1759,7 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
   const [kindFilter, setKindFilter] = useState<'todos' | WorkoutKind>('todos')
   const [folderFilter, setFolderFilter] = useState<string>('todas')
   const [tagFilter, setTagFilter] = useState<string>('todas')
+  const [studentFilter, setStudentFilter] = useState<string>('todos')
   const [sort, setSort] = useState<'recentes' | 'nome'>('recentes')
   const [newFolder, setNewFolder] = useState('')
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
@@ -1742,7 +1769,13 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
     .sort((a, b) => a.localeCompare(b, 'pt-BR'))
   const folderName = (w: Workout) =>
     state.folders.find((f) => f.id === w.folderId)?.name
+  const assignedStudentIds = (w: Workout) => w.remoteId
+    ? assignments.filter((a) => a.workoutId === w.remoteId).map((a) => a.studentId)
+    : []
+  const selectedStudent = students.find((st) => st.id === studentFilter)
   const visible = !canLibrary ? state.workouts : state.workouts
+    .filter((w) => studentFilter === 'todos'
+      || assignedStudentIds(w).includes(studentFilter))
     .filter((w) => norm(w.name).includes(norm(q)))
     .filter((w) => kindFilter === 'todos' || (w.kind ?? 'forca') === kindFilter)
     .filter((w) => folderFilter === 'todas'
@@ -1763,6 +1796,12 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
   return (
     <section>
       <h1>{canLibrary ? 'Biblioteca de treinos' : 'Seus treinos'}</h1>
+      {canLibrary && <figure className="card concept-cover">
+        <img className="library-cover" src="/images/kettlebell-biblioteca.webp" alt="" />
+        <figcaption>Sua biblioteca
+          <span>Pastas, etiquetas e treinos de cada aluno num só lugar.</span>
+        </figcaption>
+      </figure>}
       {seedM10 && <div className="card">
         <h2>Treinos padrão da planilha M10</h2>
         <p className="muted">Só você, administrador, vê esses treinos. Outro
@@ -1779,6 +1818,27 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
             <button key={v} className={kindFilter === v ? 'chip on' : 'chip'}
               onClick={() => setKindFilter(v)}>{label}</button>))}
         </div>
+        {isCoach && <>
+          <p className="muted small" style={{ margin: '0 0 8px' }}><b>Por aluno</b></p>
+          <div className="chips">
+            <button className={studentFilter === 'todos' ? 'chip on' : 'chip'}
+              onClick={() => setStudentFilter('todos')}>Todos os alunos</button>
+            {students.map((st) => (
+              <button key={st.id}
+                className={studentFilter === st.id ? 'chip on' : 'chip'}
+                onClick={() => setStudentFilter(st.id)}>
+                {st.name} · {assignments.filter((a) => a.studentId === st.id).length}
+              </button>))}
+          </div>
+          {!students.length && <p className="muted small">Nenhum aluno vinculado
+            ainda. Quando um aluno entrar pelo seu código e receber um treino,
+            ele aparece aqui para filtrar.</p>}
+          {selectedStudent && <div className="card filter-banner" role="status">
+            <span><b>Filtro por aluno ativo</b><br />
+              <span className="muted">Mostrando só os treinos enviados para {selectedStudent.name}.</span></span>
+            <button onClick={() => setStudentFilter('todos')}>Limpar filtro</button>
+          </div>}
+        </>}
         <div className="chips">
           <button className={folderFilter === 'todas' ? 'chip on' : 'chip'}
             onClick={() => setFolderFilter('todas')}>📁 Todas as pastas</button>
@@ -1846,13 +1906,15 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
               o treino dele, ou crie um treino seu agora.</p>
           : profile?.role === 'coach'
           ? <p className="muted">Crie o primeiro treino e envie para os seus alunos pelo botão
-              “Enviar p/ alunos”.</p>
+              “Enviar para alunos”.</p>
           : <p className="muted">Crie seu primeiro treino. Os modelos prontos ajudam a montar em
               poucos toques.</p>}
       </div>}
       {canLibrary && state.workouts.length > 0 && !visible.length &&
-        <div className="card"><p className="muted">Nenhum treino com esses
-          filtros. Limpe a busca ou troque a pasta/etiqueta.</p></div>}
+        <div className="card"><p className="muted">{selectedStudent
+          ? `Nenhum treino enviado para ${selectedStudent.name} com esses filtros. ` +
+            'Limpe o filtro ou envie um treino para esse aluno.'
+          : 'Nenhum treino com esses filtros. Limpe a busca ou troque a pasta/etiqueta.'}</p></div>}
       {visible.map((w) => (
         <div className="card" key={w.id}>
           <div className="row between"><h2>{w.name}</h2>
@@ -1860,8 +1922,12 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
               {w.origin === 'coach' && <span className="badge coach">Do seu coach{w.coachName ? ` · ${w.coachName}` : ''}</span>}
               {(state.myPlan ?? []).includes(planKey(w)) &&
                 <span className="badge coach">⭐ Nos meus treinos</span>}
+              {isCoach && assignedStudentIds(w).map((id) => {
+                const st = students.find((x) => x.id === id)
+                return st ? <span className="badge student-badge" key={id}>Aluno: {st.name}</span> : null
+              })}
               {isCond(w) && <span className="badge">Só condicionamento</span>}
-              {!isCond(w) && <span className="badge">
+              {!isCond(w) && <span className="badge week-badge">
                 Bloco de {workoutBlockWeeks(w)} semanas
                 {hasProgression(w) ? ' · progressão' : ''}</span>}
               <span className="badge">{EFFORTS[w.effort].label}</span>
@@ -1875,8 +1941,10 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
           <Blocks w={w} only={['warmup']} />
           {!isCond(w) && <ul className="plain">
             {w.items.map((it, i) => (
-              <li key={i}><span>{state.exercises.find((e) => e.id === it.exerciseId)?.name ?? it.exerciseId}</span>
-                <b>{it.sets}×{it.target.replace(' reps', '')}</b></li>
+              <li key={i}><span>{state.exercises.find((e) => e.id === it.exerciseId)?.name ?? it.exerciseId}
+                {hasProgression(w) && <span className="muted small"><br />
+                  {progressionSummary(it, w.progression, workoutBlockWeeks(w))}</span>}</span>
+                <b>{it.sets}×{it.target.replace(/ [Rr]eps?$/, '')}</b></li>
             ))}
           </ul>}
           <Blocks w={w} only={['conditioning', 'accessories']} />
@@ -1888,7 +1956,7 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
               : <button className="ghost" onClick={() => togglePlan(w)}>
                   ➕ Incluir nos meus treinos</button>}
             {isCoach && w.origin !== 'coach' &&
-              <button className="ghost" onClick={() => send(w)}>Enviar p/ alunos</button>}
+              <button className="ghost" onClick={() => send(w)}>Enviar para alunos</button>}
             {canLibrary && w.origin !== 'coach' &&
               <button className="ghost" onClick={() => duplicate(w)}>Duplicar</button>}
             {w.origin !== 'coach' &&
@@ -1949,7 +2017,7 @@ function Exercises({ state, add }: { state: AppState; add: (e: Exercise) => void
   const [q, setQ] = useState(''); const [group, setGroup] = useState('Todos')
   const [name, setName] = useState('')
   const list = state.exercises.filter((e) =>
-    (group === 'Todos' || e.group === group) && norm(e.name).includes(norm(q)))
+    (group === 'Todos' || e.group === group) && exerciseMatches(e, q))
   return (
     <section>
       <h1>Exercícios</h1>
@@ -1982,9 +2050,9 @@ function Exercises({ state, add }: { state: AppState; add: (e: Exercise) => void
 
 /* ---------------- Criação guiada de treino ---------------- */
 const BLOCK_EXAMPLES = {
-  warmup: 'Ex.: 3 rounds de sprawl, depois saltos grupados e mobilidade de quadril.',
-  conditioning: 'Ex.: EMOM 20 min — min 1: 12 cal remo, min 2: 12 cal bike, min 3: 200m corrida, min 4: descanso. Ou 4 rounds de 15 cal ski + 15 burpee, descansando 2 min entre rounds.',
-  accessories: 'Ex.: 3 sets de 10 strict toes-to-bar, 10 step down, 10 reverse GHD e máximo de flexões. Descanso de 60 a 90s no fim.',
+  warmup: 'Ex.: 3 rodadas de burpee sem flexão, depois saltos grupados e mobilidade de quadril.',
+  conditioning: 'Ex.: EMOM 20 min — min 1: 12 cal remo, min 2: 12 cal bicicleta, min 3: 200m corrida, min 4: descanso. Ou 4 rodadas de 15 cal no simulador de esqui + 15 burpees, descansando 2 min entre rodadas.',
+  accessories: 'Ex.: 3 Sets de 10 pés na barra estritos, 10 descidas do banco, 10 extensões reversas no GHD e máximo de flexões. Descanso de 60 a 90s no fim.',
 }
 function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
   state: AppState; onCancel: () => void; onSave: (w: Workout, newEx: Exercise[]) => void
@@ -2009,7 +2077,8 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
     initial?.progression
       ? JSON.parse(JSON.stringify(initial.progression)) as Progression : {})
   const [selWeek, setSelWeek] = useState(1)
-  const [q, setQ] = useState(''); const [newEx, setNewEx] = useState<Exercise[]>([])
+  const [q, setQ] = useState(''); const [exGroup, setExGroup] = useState('Todos')
+  const [newEx, setNewEx] = useState<Exercise[]>([])
   const allEx = [...state.exercises, ...newEx]
   const exName = (id: string) => allEx.find((e) => e.id === id)?.name ?? id
   const cond = kind === 'condicionamento'
@@ -2036,7 +2105,7 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
   }
   const toggle = (ex: Exercise) => setItems((its) => its.some((i) => i.exerciseId === ex.id)
     ? its.filter((i) => i.exerciseId !== ex.id)
-    : [...its, { exerciseId: ex.id, sets: 3, target: ex.unit === 's' ? '30 s' : ex.unit === 'm' ? '40 m' : ex.unit === 'cal' ? '12 cal' : '10 reps', restSec: 60 }])
+    : [...its, { exerciseId: ex.id, sets: 3, target: ex.unit === 's' ? '30 s' : ex.unit === 'm' ? '40 m' : ex.unit === 'cal' ? '12 cal' : '10 Reps', restSec: 60 }])
   const draft = (): Workout => ({
     id: uid(), name: name.trim(), effort, kind,
     items: cond ? [] : items,
@@ -2105,16 +2174,18 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
       return out
     })
   }
-  /** Descarga na última semana: menos séries e carga mais leve. */
+  /** Descarga na última semana: menos Sets, carga mais leve e RPE menor. */
   const applyDeload = () => {
     setProgression((prog) => {
       const out: Progression = { ...prog }
       for (const it of items) {
         const weeks = { ...(prog[it.exerciseId] ?? {}) }
+        const rpeAtual = effectiveItem(it, prog, blockWeeks).rpe ?? baseRpe(effort)
         weeks[String(blockWeeks)] = {
           ...(weeks[String(blockWeeks)] ?? {}),
           sets: Math.max(1, Math.ceil(it.sets * 0.6)),
           target: it.target, load: 'leve',
+          rpe: Math.max(4, Math.round((rpeAtual - 2) * 2) / 2),
         }
         delete weeks[String(blockWeeks)].loadPct
         out[it.exerciseId] = weeks
@@ -2126,16 +2197,11 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
     const prev = effectiveItem(it, progression, selWeek - 1)
     setOverride(it.exerciseId, selWeek, {
       sets: prev.sets, target: prev.target,
-      load: prev.load, loadPct: prev.loadPct,
+      load: prev.load, loadPct: prev.loadPct, rpe: prev.rpe,
     })
   }
   const weekSummary = (it: WorkoutExercise) =>
-    Array.from({ length: blockWeeks }, (_, i) => i + 1).map((w) => {
-      const eff = effectiveItem(it, progression, w)
-      const mark = eff.load === 'pesado' ? '↑' : eff.load === 'leve' ? '↓'
-        : eff.load === 'percentual' ? ` ${eff.loadPct && eff.loadPct > 0 ? '+' : ''}${eff.loadPct ?? 0}%` : ''
-      return `S${w} ${eff.sets}×${eff.target.replace(' reps', '')}${mark}`
-    }).join(' · ')
+    progressionSummary(it, progression, blockWeeks)
 
   const blocksForm = <>
     <p className="muted">Texto livre de orientação, sem registro de carga nem evolução.
@@ -2214,30 +2280,67 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
 
       {step === 2 && !cond && <>
         <h2>Quais exercícios?</h2>
-        <input className="search" placeholder="Buscar ou criar exercício…" value={q} onChange={(e) => setQ(e.target.value)} />
-        {q.trim() && !allEx.some((e) => norm(e.name) === norm(q)) && (
-          <button className="ghost" onClick={() => {
-            const ex = { id: slug(q) + '-' + uid().slice(0, 4), name: q.trim(), group: 'Meus', unit: 'kg' as const }
-            setNewEx([...newEx, ex]); toggle(ex); setQ('')
-          }}>+ Criar “{q.trim()}”</button>)}
-        <div className="card">
-          {allEx.filter((e) => norm(e.name).includes(norm(q))).slice(0, 60).map((e) => (
-            <label className="row between line check" key={e.id}>
-              <span>{e.name} <span className="muted small">· {e.group}</span></span>
-              <input type="checkbox" checked={items.some((i) => i.exerciseId === e.id)} onChange={() => toggle(e)} />
-            </label>
-          ))}
+        {items.length > 0 && <div className="card">
+          <h2>Escolhidos ({items.length})</h2>
+          {items.map((it) => {
+            const ex = allEx.find((e) => e.id === it.exerciseId)
+            return <div className="row between line" key={it.exerciseId}>
+              <span>{exName(it.exerciseId)}
+                {ex && <span className="muted small"> · {ex.group}</span>}</span>
+              <button className="ghost" aria-label={`Tirar ${exName(it.exerciseId)}`}
+                onClick={() => ex && toggle(ex)}>Tirar</button>
+            </div>
+          })}
+        </div>}
+        <input className="search" autoFocus
+          placeholder="Buscar exercício pelo nome…"
+          value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="chips">
+          {['Todos', ...GROUPS].map((g) => (
+            <button key={g} className={exGroup === g ? 'chip on' : 'chip'}
+              onClick={() => setExGroup(g)}>{g}</button>))}
         </div>
+        {!q.trim() && exGroup === 'Todos'
+          ? <p className="muted">Digite para buscar. A lista completa não aparece
+              de uma vez: assim fica fácil achar e incluir o exercício certo.
+              A busca entende português e nomes consagrados, como pull-up.</p>
+          : (() => {
+              const found = allEx.filter((e) =>
+                (exGroup === 'Todos' || e.group === exGroup) &&
+                (!q.trim() || exerciseMatches(e, q)))
+              return <>
+                <div className="card">
+                  {found.slice(0, 40).map((e) => (
+                    <label className="row between line check" key={e.id}>
+                      <span>{e.name} <span className="muted small">· {e.group}</span></span>
+                      <input type="checkbox"
+                        checked={items.some((i) => i.exerciseId === e.id)}
+                        onChange={() => toggle(e)} />
+                    </label>
+                  ))}
+                  {!found.length && <p className="muted">Nada encontrado com
+                    essa busca{exGroup !== 'Todos' ? ` em ${exGroup}` : ''}.</p>}
+                  {found.length > 40 && <p className="muted small">Mostrando
+                    os 40 primeiros. Refine a busca para ver os demais.</p>}
+                </div>
+                {q.trim() && !allEx.some((e) => norm(e.name) === norm(q)) && (
+                  <button className="ghost big" onClick={() => {
+                    const ex = { id: slug(q) + '-' + uid().slice(0, 4),
+                      name: q.trim(), group: 'Meus', unit: 'kg' as const }
+                    setNewEx([...newEx, ex]); toggle(ex); setQ('')
+                  }}>+ Criar exercício “{q.trim()}”</button>)}
+              </>
+            })()}
         <Nav back={() => setStep(1)} next={() => setStep(3)} nextLabel={`Continuar (${items.length})`} disabled={!items.length} />
       </>}
 
       {step === 3 && !cond && <>
-        <h2>Séries, repetições e descanso</h2>
+        <h2>Sets, Reps e descanso</h2>
         {items.map((it, idx) => (
           <div className="card" key={it.exerciseId}>
             <b>{exName(it.exerciseId)}</b>
             <div className="row gap wrap">
-              <Stepper label="Séries" value={it.sets} min={1} max={10}
+              <Stepper label="Sets" value={it.sets} min={1} max={10}
                 set={(v) => setItems(items.map((x, i) => i === idx ? { ...x, sets: v } : x))} />
               <label className="field">Meta
                 <input value={it.target} onChange={(e) =>
@@ -2253,7 +2356,7 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
       {step === 4 && !cond && <>
         <h2>Progressão semana a semana</h2>
         <p className="muted">Escolha o tamanho do bloco e ajuste só o que muda
-          em cada semana. Semana sem ajuste herda a anterior, então não
+          em cada semana: Sets, Reps, carga e RPE. Semana sem ajuste herda a anterior, então não
           precisa preencher tudo. Para o aluno, aparece só a semana dele.</p>
         <div className="row gap">
           {([4, 8] as BlockWeeks[]).map((n) => (
@@ -2296,7 +2399,7 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
               {hasOverride && selWeek > 1 && <span className="badge">ajustado</span>}</div>
             <p className="muted small week-summary">{weekSummary(it)}</p>
             <div className="row gap wrap">
-              <Stepper label="Séries" value={selWeek === 1 ? it.sets : eff.sets}
+              <Stepper label="Sets" value={selWeek === 1 ? it.sets : eff.sets}
                 min={1} max={10}
                 set={(v) => selWeek === 1
                   ? setItems(items.map((x, i) => i === idx ? { ...x, sets: v } : x))
@@ -2328,6 +2431,28 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
               <p className="muted small grow">A carga sugerida é calculada da
                 última que o aluno registrou neste exercício.</p>
             </div>}
+            <p className="muted small" style={{ margin: '10px 0 6px' }}>
+              Esforço esperado (RPE) nesta semana
+              {eff.rpeDefined
+                ? selWeek > 1 && !progression[it.exerciseId]?.[String(selWeek)]?.rpe
+                  ? ' · herdado da semana anterior' : ' · definido pelo coach'
+                : ` · usando o esforço base do treino (${fmtNum(baseRpe(effort))})`}
+            </p>
+            <div className="row gap wrap">
+              <Stepper label="RPE" value={eff.rpe ?? baseRpe(effort)}
+                min={1} max={10} stepBy={0.5}
+                set={(v) => setOverride(it.exerciseId, selWeek, { rpe: v })} />
+              <span className="chips" style={{ margin: 0 }}>
+                {RPE_SHORTCUTS.map((a) => (
+                  <button key={a.label}
+                    className={(eff.rpe ?? baseRpe(effort)) === a.value ? 'chip on' : 'chip'}
+                    onClick={() => setOverride(it.exerciseId, selWeek, { rpe: a.value })}>
+                    {a.label} · {fmtNum(a.value)}</button>))}
+              </span>
+            </div>
+            {eff.rpeDefined && <button className="ghost"
+              onClick={() => setOverride(it.exerciseId, selWeek, { rpe: undefined })}>
+              Usar o esforço base do treino</button>}
             {selWeek > 1 && <div className="row gap wrap">
               <button className="ghost" onClick={() => copyPrevWeek(it)}>
                 Copiar semana anterior</button>
@@ -2376,7 +2501,7 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
             <li key={it.exerciseId}><span>{exName(it.exerciseId)}
               {cleanProgression(progression, items, blockWeeks) &&
                 <span className="muted small"><br />{weekSummary(it)}</span>}</span>
-              <b>{it.sets}×{it.target.replace(' reps', '')} · {it.restSec}s</b></li>))}</ul>}
+              <b>{it.sets}×{it.target.replace(/ [Rr]eps?$/, '')} · {it.restSec}s</b></li>))}</ul>}
           <Blocks w={draft()} only={['conditioning', 'accessories']} />
         </div>
         {canLibrary && <div className="card">
@@ -2407,7 +2532,7 @@ function Stepper({ label, value, set, min, max, stepBy = 1 }: {
   return <label className="field">{label}
     <span className="stepper">
       <button onClick={() => set(Math.max(min, value - stepBy))}>−</button>
-      <b>{value}</b>
+      <b>{fmtNum(value)}</b>
       <button onClick={() => set(Math.min(max, value + stepBy))}>+</button>
     </span></label>
 }
@@ -2418,10 +2543,16 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
   onNote: (text: string, exerciseName?: string) => void
 }) {
   const weeks = workoutBlockWeeks(workout)
-  const exp = expectedEffort(workout.effort, week, weeks)
   // Prescrição desta semana do bloco, já com a progressão aplicada.
   const effItems = workout.items.map((it) =>
     effectiveItem(it, workout.progression, week))
+  const rpes = effItems.filter((it) => it.rpeDefined && it.rpe != null)
+    .map((it) => it.rpe as number)
+  // RPE definido pelo coach manda na faixa esperada (8,5 vira 8–9).
+  const exp: [number, number] = rpes.length
+    ? [Math.max(1, Math.floor(Math.min(...rpes))),
+       Math.min(10, Math.ceil(Math.max(...rpes)))]
+    : expectedEffort(workout.effort, week, weeks)
   const [sets, setSets] = useState<SetLog[]>(() => effItems.flatMap((it) => {
     const last = state.sessions.find((s) => s.sets.some((x) => x.exerciseId === it.exerciseId && x.done))
     return Array.from({ length: it.sets }, (_, i) => {
@@ -2472,9 +2603,11 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
     <section className="session">
       <div className="row between"><h1>{workout.name}</h1>
         <button className="ghost" onClick={() => confirm('Sair sem salvar este treino?') && onCancel()}>Sair</button></div>
-      {!isCond(workout) && <p><span className="badge coach">
+      {!isCond(workout) && <p><span className="badge week-badge">
         Semana {week} de {weeks}</span></p>}
       <p className="muted">Esforço esperado hoje: <b>{exp[0]}–{exp[1]} de 10</b> ({EFFORTS[workout.effort].label.toLowerCase()}).
+        {rpes.length > 0 && <> RPE definido pelo coach para a semana {week}:{' '}
+          <b>{[...new Set(rpes)].map((r) => fmtNum(r)).join(', ')}</b>.</>}
         {isCond(workout)
           ? ' Siga os blocos abaixo e conclua com o esforço que você fez.'
           : ' As cargas já vêm preenchidas com a última vez. Ao terminar cada série, toque no botão verde “Concluir série”: o descanso começa sozinho.'}</p>
@@ -2484,7 +2617,9 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
         <div className="card" key={it.exerciseId}>
           <div className="row between"><b>{exName(it.exerciseId)}</b>
             <span className="muted small">meta {it.sets}×{it.target} · descanso {it.restSec}s
-              {loadGuideText(it) ? ` · ${loadGuideText(it)}` : ''}</span></div>
+              {loadGuideText(it) ? ` · ${loadGuideText(it)}` : ''}
+              {it.rpeDefined && it.rpe != null
+                ? ` · RPE ${fmtNum(it.rpe)} definido pelo coach` : ''}</span></div>
           {it.load === 'percentual' && (() => {
             const last = state.sessions.find((x) =>
               x.sets.some((y) => y.exerciseId === it.exerciseId && y.done && y.load))
@@ -2619,7 +2754,7 @@ function Evolution({ state, week }: { state: AppState; week: number }) {
             </g>
           })}
         </svg>
-        <p className="muted small">A faixa verde é o esforço esperado; o ponto é o que você fez.
+        <p className="muted small">A faixa violeta é o esforço esperado; o ponto verde é o que você fez, e o vermelho indica acima do esperado.
           Semana atual: {week} de {state.blockWeeks ?? 8}.</p>
         <p>{reading}</p>
       </div>
@@ -2664,7 +2799,7 @@ function Prs({ state }: { state: AppState }) {
     : (prs[b.id]?.date ?? '').localeCompare(prs[a.id]?.date ?? ''))
   return (
     <section>
-      <h1>Suas PRs 🏆</h1>
+      <h1>Suas PRs <span aria-hidden="true">🏆</span></h1>
       <p className="muted">Os maiores valores que você já registrou, atualizados sozinhos a cada treino.</p>
       <input className="search" placeholder="Buscar exercício…" value={q} onChange={(e) => setQ(e.target.value)} />
       <div className="chips">
@@ -2692,6 +2827,12 @@ function Settings({ state, setState, toast, profile, userId, myCoach, demo, sign
   signOut: () => Promise<void>; enterAccount: (mode: 'entrar' | 'criar') => void
 }) {
   const [stars, setStars] = useState(5); const [text, setText] = useState('')
+  const [showFaq, setShowFaq] = useState(false)
+  if (showFaq) return <Faq back={() => setShowFaq(false)} onOpinion={() => {
+    setShowFaq(false)
+    setTimeout(() => document.getElementById('sua-opiniao')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+  }} />
   return (
     <section>
       <h1>Ajustes</h1>
@@ -2699,7 +2840,7 @@ function Settings({ state, setState, toast, profile, userId, myCoach, demo, sign
         <h2>Sua conta</h2>
         {profile ? <>
           <p><b>{profile.name}</b> · perfil <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}</b>
-            {profile.isAdmin && <> · <b>administrador</b> (aba Admin)</>}</p>
+            {profile.isAdmin && <> · <b>administrador</b> (aba Administração)</>}</p>
           {profile.role === 'coach' && <p className="muted">Seu código de convite para alunos:
             {' '}<b className="code-inline">{profile.inviteCode}</b> (também está na aba Alunos)</p>}
           {profile.role === 'aluno' && <p className="muted">{myCoach
@@ -2721,6 +2862,11 @@ function Settings({ state, setState, toast, profile, userId, myCoach, demo, sign
             (Supabase) for conectado — o passo a passo está no README do projeto.</p>
         </>}
       </div>
+      <button className="card pick faq-link" onClick={() => setShowFaq(true)}>
+        <span><b>❓ {textos.perguntasFrequentes}</b>
+          <span className="muted">RPE, PR, blocos, coach, notificações e mais</span></span>
+        <span className="faq-chevron" aria-hidden="true">›</span>
+      </button>
       <Notifications profile={profile} userId={userId} toast={toast} />
       <div className="card">
         <h2>Aparência</h2>
@@ -2750,7 +2896,7 @@ function Settings({ state, setState, toast, profile, userId, myCoach, demo, sign
             (profile.role === 'aluno' ? ' e seu coach consegue acompanhar.' : '.')
           : 'modo demonstração — tudo fica salvo neste aparelho, sem conta.'}</p>
       </div>
-      <div className="card">
+      <div className="card" id="sua-opiniao">
         <h2>Sua opinião</h2>
         <div className="stars">{[1, 2, 3, 4, 5].map((n) => (
           <button key={n} className={n <= stars ? 'star on' : 'star'} onClick={() => setStars(n)}>★</button>))}</div>
@@ -2773,6 +2919,49 @@ function Settings({ state, setState, toast, profile, userId, myCoach, demo, sign
           }
         }}>Apagar dados e começar do zero</button>
       </div>
+    </section>
+  )
+}
+
+/* ---------------- Ajustes: perguntas frequentes ---------------- */
+function Faq({ back, onOpinion }: { back: () => void; onOpinion: () => void }) {
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState<string | null>(null)
+  const perguntas = textos.faq.map((item) =>
+    item.pergunta === textos.contatoAdminTitulo
+      ? { ...item, resposta: CONTATO_ADMIN
+          ? textos.contatoAdminConfigurado(CONTATO_ADMIN)
+          : textos.contatoAdminPendente }
+      : item)
+  const visible = perguntas.filter((item) =>
+    !q.trim() || norm(item.pergunta).includes(norm(q)) ||
+    norm(item.resposta).includes(norm(q)))
+  return (
+    <section>
+      <div className="row between"><h1>{textos.perguntasFrequentes}</h1>
+        <button className="ghost" onClick={back}>{textos.voltarAjustes}</button></div>
+      <input className="search" placeholder={textos.buscarPergunta}
+        value={q} onChange={(e) => setQ(e.target.value)} />
+      {visible.map((item) => {
+        const isOpen = open === item.pergunta
+        return <div className="card faq-item" key={item.pergunta}>
+          <button className="faq-question" aria-expanded={isOpen}
+            onClick={() => setOpen(isOpen ? null : item.pergunta)}>
+            <span>{item.pergunta}</span>
+            <span className={isOpen ? 'faq-chevron open' : 'faq-chevron'}
+              aria-hidden="true">›</span>
+          </button>
+          {isOpen && <>
+            <p className="muted faq-answer">{item.resposta}</p>
+            {item.pergunta === textos.contatoAdminTitulo && !CONTATO_ADMIN &&
+              <button className="primary" onClick={onOpinion}>
+                {textos.irParaSuaOpiniao}</button>}
+          </>}
+        </div>
+      })}
+      {!visible.length && <div className="card">
+        <p className="muted">{textos.nenhumaPergunta}</p></div>}
+      <button className="ghost big" onClick={back}>{textos.voltarAjustes}</button>
     </section>
   )
 }
