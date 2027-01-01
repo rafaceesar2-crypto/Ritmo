@@ -41,6 +41,10 @@ Com o banco conectado (Supabase, passo a passo abaixo), o Ritmo ganha contas:
   treinos no fluxo guiado de sempre e, ao salvar, escolhe para quais alunos
   enviar (um, vários ou todos). Também dá para enviar depois, em
   **Treinos → Enviar para alunos**, e editar treinos já criados.
+  - **Montagem compacta**: no passo **Sets, Reps e descanso**, cada
+    exercício fica num cartão enxuto com Sets e Reps lado a lado e o
+    descanso em opções de largura total (30s a 3:00 min), igual ao
+    modelo aprovado; descanso fora dessas opções continua visível.
   - **Bloco de 4 ou 8 semanas**: o treino novo nasce em bloco de 4
     semanas (padrão da planilha) e o coach pode trocar para 8 no passo
     **Semanas** da criação; o envio vale pelo tamanho do bloco do treino

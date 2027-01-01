@@ -333,3 +333,56 @@ summary{cursor:pointer;font-weight:700}
   .plan-slot{align-items:flex-start;flex-wrap:wrap}
   .plan-slot button{margin-left:50px}
 }
+
+/* Montagem do treino: mesma densidade compacta do modelo aprovado.
+   Um cartão enxuto por exercício, sem meia tela de espaço vazio. */
+.workout-builder .builder-title h1{font-size:24px;margin:6px 0 10px}
+.workout-builder h2{font-size:17px;margin:4px 0 9px}
+.workout-builder .steps{flex-wrap:nowrap;overflow-x:auto;margin:0 0 12px;padding-bottom:2px;scrollbar-width:none}
+.workout-builder .steps::-webkit-scrollbar{display:none}
+.workout-builder .step{flex:none;font-size:12px;padding:4px 9px}
+.workout-builder .card{padding:12px;margin:0 0 10px;border-radius:15px;box-shadow:none}
+.workout-builder .pick{padding:12px}
+.workout-builder .pick b{font-size:16px}
+.workout-builder .search,.workout-builder textarea,.workout-builder select{padding:11px 12px;margin:0 0 10px;border-radius:12px}
+.workout-builder .chips{gap:6px;margin:0 0 10px}
+.workout-builder .chip{padding:7px 11px;font-size:13.5px}
+.workout-builder .line{padding:7px 0}
+.workout-builder .builder-list{display:flex;flex-direction:column;gap:8px;margin:0 0 12px}
+.workout-builder .builder-exercise{margin:0;padding:11px 12px}
+.workout-builder .builder-exercise-name{display:block;font-size:16px;line-height:1.25}
+.workout-builder .builder-controls{display:grid;grid-template-columns:minmax(104px,1.15fr) minmax(76px,.8fr) minmax(104px,1.15fr);gap:8px;margin-top:8px}
+.workout-builder .builder-controls-two{grid-template-columns:minmax(118px,1.15fr) minmax(92px,.85fr);max-width:430px}
+.workout-builder .builder-controls .field{min-width:0;gap:4px;font-size:11px;font-weight:750;letter-spacing:.06em;text-transform:uppercase}
+.workout-builder .builder-controls .stepper{gap:5px}
+.workout-builder .builder-controls .stepper button{flex:none;width:34px;height:38px;border-radius:10px;font-size:18px}
+.workout-builder .builder-controls .stepper b{flex:1;min-width:24px;font-size:16px;font-variant-numeric:tabular-nums}
+.workout-builder .builder-controls .field input{height:38px;padding:8px 7px;border-radius:10px;text-align:center;font-size:15px;font-variant-numeric:tabular-nums}
+.workout-builder .week-summary{margin:3px 0 0}
+.workout-builder .builder-progression .row.gap.wrap{gap:7px}
+.workout-builder .builder-progression .ghost{padding:8px 12px}
+.workout-builder .navrow{margin:4px 0 16px}
+.workout-builder .navrow .primary,.workout-builder .navrow .ghost{padding:10px 16px}
+@media (max-width:380px){
+  .workout-builder .builder-controls{grid-template-columns:minmax(96px,1.12fr) minmax(66px,.72fr) minmax(96px,1.12fr);gap:6px}
+  .workout-builder .builder-controls .stepper button{width:32px}
+  .workout-builder .builder-controls .stepper b{min-width:20px}
+}
+/* Passo Sets/Reps igual ao modelo: dois steppers lado a lado e descanso
+   em chips de largura total, com rótulos curtos para não repetir o nome. */
+.workout-builder .builder-exercise-head{display:flex;align-items:flex-start;gap:10px}
+.workout-builder .builder-exercise-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.workout-builder .builder-remove{flex:none;width:36px;height:36px;border-radius:50%;background:var(--surface2);color:var(--danger);font-size:15px}
+.workout-builder .builder-controls-two{grid-template-columns:1fr 1fr;max-width:none;gap:12px}
+.workout-builder .builder-controls .stepper{gap:6px}
+.workout-builder .builder-controls .stepper button{width:44px;height:44px;background:var(--surface2);font-size:20px}
+.workout-builder .builder-controls .stepper b{min-width:40px;font-size:18px}
+.workout-builder .builder-controls .field input{height:44px;background:var(--surface2)}
+.workout-builder .builder-rest-label{margin:10px 0 6px;font-size:11px;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.workout-builder .builder-rest-chips{display:flex;flex-wrap:wrap;gap:6px}
+.workout-builder .builder-rest-chip{border-radius:999px;padding:8px 12px;background:var(--surface2);font-size:14px;font-weight:750}
+.workout-builder .builder-rest-chip.on{background:var(--accent);color:var(--on-accent)}
+@media (max-width:380px){
+  .workout-builder .builder-controls-two{gap:8px}
+  .workout-builder .builder-rest-chip{padding:8px 10px}
+}

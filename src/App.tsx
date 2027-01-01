@@ -3452,8 +3452,8 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary,
   </>
 
   return (
-    <section>
-      <div className="row between"><h1>{planLabel ?? (initial ? 'Editar treino' : 'Novo treino')}</h1>
+    <section className="workout-builder">
+      <div className="row between builder-title"><h1>{planLabel ?? (initial ? 'Editar treino' : 'Novo treino')}</h1>
         <button className="ghost" onClick={onCancel}>Cancelar</button></div>
       <div className="steps">{steps.map((s, i) => (
         <span key={s} className={i === step ? 'step on' : 'step'}>{s}</span>))}</div>
@@ -3560,21 +3560,39 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary,
 
       {step === 3 && !cond && <>
         <h2>Sets, Reps e descanso</h2>
+        <div className="builder-list">
         {items.map((it, idx) => (
-          <div className="card" key={it.exerciseId}>
-            <b>{exName(it.exerciseId)}</b>
-            <div className="row gap wrap">
+          <div className="card builder-exercise" key={it.exerciseId}>
+            <div className="builder-exercise-head">
+              <span className="builder-exercise-main">
+                <b className="builder-exercise-name">{exName(it.exerciseId)}</b>
+                <span className="muted small">{it.sets} Sets de {it.target} · descanso de {fmtRest(it.restSec)}</span>
+              </span>
+              <button type="button" className="builder-remove"
+                aria-label={`Tirar ${exName(it.exerciseId)}`}
+                onClick={() => setItems(items.filter((_, i) => i !== idx))}>🗑</button>
+            </div>
+            <div className="builder-controls builder-controls-two">
               <Stepper label="Sets" value={it.sets} min={1} max={10}
                 set={(v) => setItems(items.map((x, i) => i === idx ? { ...x, sets: v } : x))} />
-              <label className="field">Meta
-                <input value={it.target} onChange={(e) =>
-                  setItems(items.map((x, i) => i === idx ? { ...x, target: e.target.value } : x))} /></label>
-              <Stepper label="Descanso (s)" value={it.restSec} min={0} max={300} stepBy={15}
-                set={(v) => setItems(items.map((x, i) => i === idx ? { ...x, restSec: v } : x))} />
+              <TargetStepper target={it.target}
+                set={(target) => setItems(items.map((x, i) => i === idx ? { ...x, target } : x))} />
+            </div>
+            <p className="builder-rest-label">Descanso entre séries</p>
+            <div className="builder-rest-chips">
+              {restOptions(it.restSec).map((sec) => (
+                <button type="button" key={sec}
+                  className={it.restSec === sec ? 'builder-rest-chip on' : 'builder-rest-chip'}
+                  aria-pressed={it.restSec === sec}
+                  aria-label={`Descanso de ${fmtRest(sec)} em ${exName(it.exerciseId)}`}
+                  onClick={() => setItems(items.map((x, i) => i === idx ? { ...x, restSec: sec } : x))}>
+                  {fmtRest(sec)}</button>))}
             </div>
           </div>
         ))}
-        <Nav back={() => setStep(2)} next={() => setStep(4)} nextLabel="Continuar" />
+        {!items.length && <p className="muted">Nenhum exercício neste treino. Volte e escolha pelo menos um.</p>}
+        </div>
+        <Nav back={() => setStep(2)} next={() => setStep(4)} nextLabel="Continuar" disabled={!items.length} />
       </>}
 
       {step === 4 && !cond && <>
@@ -3620,21 +3638,20 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary,
           const eff = effectiveItem(it, progression, selWeek)
           const hasOverride = !!progression[it.exerciseId]?.[String(selWeek)]
           return (
-          <div className="card" key={it.exerciseId}>
-            <div className="row between"><b>{exName(it.exerciseId)}</b>
+          <div className="card builder-exercise builder-progression" key={it.exerciseId}>
+            <div className="row between"><b className="builder-exercise-name">{exName(it.exerciseId)}</b>
               {hasOverride && selWeek > 1 && <span className="badge">ajustado</span>}</div>
             <p className="muted small week-summary">{weekSummary(it)}</p>
-            <div className="row gap wrap">
+            <div className="builder-controls builder-controls-two">
               <Stepper label="Sets" value={selWeek === 1 ? it.sets : eff.sets}
                 min={1} max={10}
                 set={(v) => selWeek === 1
                   ? setItems(items.map((x, i) => i === idx ? { ...x, sets: v } : x))
                   : setOverride(it.exerciseId, selWeek, { sets: v })} />
-              <label className="field">Meta
-                <input value={selWeek === 1 ? it.target : eff.target}
-                  onChange={(e) => selWeek === 1
-                    ? setItems(items.map((x, i) => i === idx ? { ...x, target: e.target.value } : x))
-                    : setOverride(it.exerciseId, selWeek, { target: e.target.value })} /></label>
+              <TargetStepper target={selWeek === 1 ? it.target : eff.target}
+                set={(target) => selWeek === 1
+                  ? setItems(items.map((x, i) => i === idx ? { ...x, target } : x))
+                  : setOverride(it.exerciseId, selWeek, { target })} />
             </div>
             <p className="muted small" style={{ margin: '10px 0 6px' }}>Carga nesta semana</p>
             <div className="chips" style={{ marginBottom: 6 }}>
@@ -3752,15 +3769,46 @@ function Nav({ back, next, nextLabel, disabled }: { back: () => void; next: () =
     <button className="ghost grow" onClick={back}>Voltar</button>
     <button className="primary grow" disabled={disabled} onClick={next}>{nextLabel}</button></div>
 }
-function Stepper({ label, value, set, min, max, stepBy = 1 }: {
-  label: string; value: number; set: (v: number) => void; min: number; max: number; stepBy?: number
+function Stepper({ label, value, set, min, max, stepBy = 1, display }: {
+  label: string; value: number; set: (v: number) => void; min: number; max: number
+  stepBy?: number; display?: string
 }) {
   return <label className="field">{label}
     <span className="stepper">
-      <button onClick={() => set(Math.max(min, value - stepBy))}>−</button>
-      <b>{fmtNum(value)}</b>
-      <button onClick={() => set(Math.min(max, value + stepBy))}>+</button>
+      <button type="button" aria-label={`Diminuir ${label}`}
+        onClick={() => set(Math.max(min, value - stepBy))}>−</button>
+      <b>{display ?? fmtNum(value)}</b>
+      <button type="button" aria-label={`Aumentar ${label}`}
+        onClick={() => set(Math.min(max, value + stepBy))}>+</button>
     </span></label>
+}
+
+const REST_PRESETS = [30, 60, 90, 120, 180]
+const fmtRest = (sec: number) => sec < 60 ? `${sec}s`
+  : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')} min`
+/** Presets do modelo; descanso existente fora deles continua visível e
+ *  selecionado, sem conversão silenciosa. */
+const restOptions = (current: number) =>
+  [...new Set([...REST_PRESETS, current])].sort((a, b) => a - b)
+/** Meta numérica vira stepper igual ao modelo (Reps/segundos/metros/cal).
+ *  Meta livre ou em faixa continua editável em texto, sem perder o valor. */
+function TargetStepper({ target, set }: { target: string; set: (target: string) => void }) {
+  const m = target.trim().match(/^(\d+(?:[.,]\d+)?)\s*([A-Za-zÀ-ÿ]*)$/)
+  if (!m) return <label className="field">Meta
+    <input value={target} onChange={(e) => set(e.target.value)} /></label>
+  const value = Number(m[1].replace(',', '.'))
+  const suffix = m[2] || 'Reps'
+  const unit = suffix.toLowerCase()
+  const stepBy = unit === 's' || unit.startsWith('seg') ? 5 : unit === 'm' ? 10 : 1
+  const label = unit.startsWith('rep') ? 'Reps'
+    : unit === 's' || unit.startsWith('seg') ? 'Segundos'
+    : unit === 'm' ? 'Metros' : unit === 'cal' ? 'Calorias' : 'Meta'
+  const display = label === 'Reps' ? fmtNum(value)
+    : label === 'Segundos' ? `${fmtNum(value)}s`
+    : label === 'Metros' ? `${fmtNum(value)}m` : `${fmtNum(value)} ${suffix}`
+  return <Stepper label={label} value={value} min={stepBy} max={9999}
+    stepBy={stepBy} display={display}
+    set={(v) => set(`${fmtNum(v)} ${suffix}`)} />
 }
 
 /* ---------------- Registro do treino + timer ---------------- */
