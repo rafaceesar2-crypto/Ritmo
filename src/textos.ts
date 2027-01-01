@@ -15,7 +15,7 @@ export type Idioma = 'pt-BR' | 'en'
 /**
  * Contato do administrador exibido no FAQ (e-mail ou endereço).
  * Enquanto estiver vazio, o FAQ avisa com clareza e direciona a pessoa
- * para "Sua opinião" nos Ajustes. Para configurar, preencha aqui, ex.:
+ * para "Sua opinião" em Perfil → Ajustes. Para configurar, preencha aqui, ex.:
  * 'suporte@exemplo.com.br' ou 'https://exemplo.com.br/contato'.
  */
 export const CONTATO_ADMIN = ''
@@ -91,7 +91,7 @@ const faqPtBr: PerguntaFaq[] = [
   },
   {
     pergunta: 'Como ativo as notificações?',
-    resposta: 'Em Ajustes, na seção Notificações, toque em ativar neste aparelho e '
+    resposta: 'Em Perfil → Ajustes, na seção Notificações, toque em ativar neste aparelho e '
       + 'aceite a permissão. Você passa a receber aviso de treino novo, recado do '
       + 'coach e lembrete de hora de treinar. No iPhone, é preciso ter o Ritmo '
       + 'instalado na tela inicial e abrir pelo ícone; no Android funciona também '
@@ -126,7 +126,7 @@ const faqPtBr: PerguntaFaq[] = [
     pergunta: 'Não achei um exercício. Como crio um novo?',
     resposta: 'Ao montar o treino, busque pelo nome: se não encontrar, aparece o '
       + 'atalho para criar o exercício com aquele nome, já incluído no treino. Também '
-      + 'dá para cadastrar na aba Exercícios. A busca entende o nome em português e '
+      + 'dá para cadastrar na área de Exercícios dentro de Treinos. A busca entende o nome em português e '
       + 'os nomes consagrados em inglês, como pull-up para barra fixa.',
   },
   {
@@ -142,14 +142,14 @@ export const TEXTOS = {
     perguntasFrequentes: 'Perguntas frequentes',
     buscarPergunta: 'Buscar pergunta…',
     voltarAjustes: 'Voltar para os Ajustes',
-    nenhumaPergunta: 'Nenhuma pergunta com essa busca. Limpe a busca ou mande sua dúvida em "Sua opinião", nos Ajustes.',
+    nenhumaPergunta: 'Nenhuma pergunta com essa busca. Limpe a busca ou mande sua dúvida em "Sua opinião", em Perfil → Ajustes.',
     contatoAdminTitulo: 'Como falo com o administrador?',
     contatoAdminConfigurado: (contato: string) =>
       `Fale com o administrador pelo contato oficial do Ritmo: ${contato}. `
       + 'Conte o que aconteceu e, se puder, mande uma captura da tela.',
     contatoAdminPendente:
       'O contato direto do administrador ainda não foi configurado neste Ritmo. '
-      + 'Por enquanto, mande sua dúvida em "Sua opinião", nos Ajustes: ela fica '
+      + 'Por enquanto, mande sua dúvida em "Sua opinião", em Perfil → Ajustes: ela fica '
       + 'registrada para a equipe do aplicativo.',
     irParaSuaOpiniao: 'Ir para "Sua opinião"',
     faq: faqPtBr,

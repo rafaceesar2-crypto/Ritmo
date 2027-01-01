@@ -255,9 +255,9 @@ O Ritmo avisa no aparelho da pessoa quando:
 - o **coach envia um treino** ou manda um **recado** (avisa o aluno);
 - o **aluno manda uma observação** (avisa o coach);
 - chega a **hora de treinar** escolhida pela pessoa em
-  **Ajustes → Notificações → Lembrete de hora de treinar** (horário e dias).
+  **Perfil → Ajustes → Notificações → Lembrete de hora de treinar** (horário e dias).
 
-Cada pessoa ativa em **Ajustes → Notificações → Ativar notificações
+Cada pessoa ativa em **Perfil → Ajustes → Notificações → Ativar notificações
 neste aparelho**. Vale por aparelho: quem usa celular e computador
 ativa nos dois, se quiser. Tem botão de **notificação de teste** para
 conferir na hora.
@@ -299,7 +299,7 @@ pelo navegador.
    pelo mesmo valor do `CRON_SECRET` e rode no SQL Editor. Ele chama
    a função de lembretes a cada 15 minutos.
 5. **Testar:** abra o Ritmo no celular (instalado na tela inicial),
-   entre na sua conta, vá em **Ajustes → Notificações → Ativar**,
+   entre na sua conta, vá em **Perfil → Ajustes → Notificações → Ativar**,
    aceite a permissão e toque em **Enviar notificação de teste**.
    Depois, como coach, envie um treino para um aluno que já ativou:
    o aviso chega no aparelho dele e, tocando, abre na aba Treinos.
@@ -324,6 +324,14 @@ com texto livre de spam: título e texto são montados no servidor.
    confira, como coach, a observação na aba **Alunos**.
 
 ## O que tem no app
+
+- **Navegação enxuta**: a barra inferior tem só o essencial — aluno:
+  **Início, Treinos e Perfil**; coach: **Início, Treinos, Alunos e
+  Perfil**. **Evolução** e **PRs** ficam no hub do Início e em Perfil
+  (e PR nova aparece numa tela de celebração ao salvar o treino, com
+  antes/depois); **Exercícios** fica dentro de Treinos e na montagem do
+  treino; **Ajustes** e **Administração** (só administrador) ficam
+  dentro de Perfil. Nenhuma tela foi removida.
 
 - **Início**: no topo, **⭐ Meus treinos**, o planejamento pessoal da
   pessoa: lista compacta dos treinos que ela escolheu, na ordem dela,
@@ -367,8 +375,7 @@ com texto livre de spam: título e texto são montados no servidor.
   modo demonstração a biblioteca fica liberada para testar, com dados
   locais. Sair da conta limpa a biblioteca sincronizada e a seleção
   dos Meus treinos do aparelho.
-- **Treinos padrão da planilha M10** (só administrador): botão na aba
-  **Admin** e em Organizar biblioteca cria Força 1, Força 2, os três
+- **Treinos padrão da planilha M10** (só administrador): botão em **Perfil → Administração** e em Organizar biblioteca cria Força 1, Força 2, os três
   condicionamentos e Acessórios e abdômen na pasta "Planilha M10", com
   etiquetas força/condicionamento/acessórios. São treinos da conta do
   administrador: só ele vê, e outro coach ou aluno só recebe se ele enviar
@@ -397,7 +404,7 @@ com texto livre de spam: título e texto são montados no servidor.
   aquecimento é pedido no fluxo; deixar vazio gera um aviso amigável,
   com a opção consciente de continuar sem. Bloco vazio não aparece
   para o aluno; copiar/duplicar e enviar para alunos leva os blocos junto.
-- **Perfil**: aba no fim da barra inferior com foto (reduzida no
+- **Perfil**: destino no fim da barra inferior, com foto (reduzida no
   aparelho e sincronizada na conta), nome, data de nascimento com
   idade calculada, peso atual, altura (aceita 1,90 ou 190) e **IMC**
   com a faixa de referência. Inclui **Medidas**: avaliações por data em
@@ -412,16 +419,16 @@ com texto livre de spam: título e texto são montados no servidor.
   (pausar, −15s/+15s, pular, vibração e som no fim); ao fechar um
   exercício, a tela aponta o próximo ou a finalização do treino.
   Esforço realizado comparado ao esperado.
-- **Exercícios**: biblioteca com busca e grupos em linguagem leiga, criação
+- **Exercícios** (dentro de Treinos): biblioteca com busca e grupos em linguagem leiga, criação
   de exercício novo. Na criação/edição do treino não há lista completa:
   escolhidos no topo, busca em destaque com resultados só depois de
   digitar, filtro de grupo discreto e atalho para criar exercício novo.
   A busca entende o nome em português e apelidos consagrados em inglês
   (ex.: pull-up acha barra fixa).
-- **Evolução**: gráfico do bloco (esforço feito × faixa esperada) com
+- **Evolução** (hub do Início e Perfil): gráfico do bloco (esforço feito × faixa esperada) com
   leitura de evolução/fadiga, progresso por exercício e histórico.
-- **PRs**: maiores valores por exercício, automáticos, com busca e ordenação.
-- **Ajustes**: sua conta (perfil, código do coach, sair), item discreto
+- **PRs** (hub do Início e Perfil): maiores valores por exercício, automáticos, com busca e ordenação.
+- **Ajustes** (dentro de Perfil): sua conta (perfil, código do coach, sair), item discreto
   **Perguntas frequentes** abrindo tela própria com busca e 16 perguntas
   em linguagem simples (RPE, PR, blocos, coach, notificações, privacidade
   e contato do administrador), notificações, tema claro/escuro/sistema,
@@ -526,7 +533,7 @@ supabase/
   do horário, para não avisar de madrugada.
 - Ainda não há recuperação de senha pela tela do app (dá para redefinir
   pelo painel do Supabase, em Authentication → Users).
-- Remover um usuário na aba Admin apaga o perfil e os dados dele no app,
+- Remover um usuário em Perfil → Administração apaga o perfil e os dados dele no app,
   mas a conta de login continua no Supabase; apagar de vez é no painel,
   em Authentication → Users. A lista de usuários não mostra e-mails
   (eles ficam só no sistema de login).

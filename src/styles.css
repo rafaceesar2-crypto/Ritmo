@@ -214,3 +214,15 @@ summary{cursor:pointer;font-weight:700}
 .lib-organize{padding:0;overflow:hidden}
 .lib-organize-head{display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;padding:16px;font-weight:750;font-size:16px}
 .lib-organize-body{padding:0 16px 16px;border-top:1px solid var(--line)}
+
+/* Barra enxuta: telas internas, link de Exercícios e celebração de PR */
+.back-bar{margin:2px 0 8px;padding:8px 14px;font-weight:700;color:var(--violet)}
+.exercises-link{display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;padding:13px 16px}
+.exercises-link b{display:block;font-size:16px;margin-bottom:2px}
+.bottom button{font-size:12.5px;padding:6px 2px}
+.bottom .ic{font-size:22px}
+.pr-overlay{position:fixed;inset:0;background:rgba(8,12,9,.62);z-index:50;display:flex;align-items:center;justify-content:center;padding:20px}
+.pr-celebration{max-width:420px;margin:0;text-align:center;border-color:var(--violet);background:linear-gradient(160deg,var(--card),var(--violet-soft))}
+.pr-celebration h1{margin:4px 0 8px}
+.pr-trophy{font-size:52px;line-height:1}
+.pr-after{color:var(--violet);font-size:19px}

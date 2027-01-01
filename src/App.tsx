@@ -39,11 +39,21 @@ import {
 } from './account'
 
 type Tab = 'inicio' | 'treinos' | 'exercicios' | 'evolucao' | 'prs' | 'ajustes' | 'alunos' | 'admin' | 'perfil'
+/** Barra inferior enxuta (aprovada por Rafael em 2027-01-01): aluno vê
+ *  Início/Treinos/Perfil e coach ganha Alunos. Evolução e PRs moram no
+ *  hub do Início e em Perfil; Exercícios dentro de Treinos; Ajustes e
+ *  Administração dentro de Perfil. As telas continuam existindo como
+ *  destinos internos, só saíram da barra. */
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'inicio', label: 'Início', icon: '⌂' }, { id: 'treinos', label: 'Treinos', icon: '▤' },
-  { id: 'exercicios', label: 'Exercícios', icon: '☰' }, { id: 'evolucao', label: 'Evolução', icon: '↗' },
-  { id: 'prs', label: 'PRs', icon: '★' }, { id: 'ajustes', label: 'Ajustes', icon: '⚙' },
+  { id: 'perfil', label: 'Perfil', icon: '👤' },
 ]
+/** Destino da barra que fica aceso quando a pessoa está numa tela interna. */
+const TAB_PARENT: Partial<Record<Tab, Tab>> = {
+  exercicios: 'treinos', evolucao: 'perfil', prs: 'perfil',
+  ajustes: 'perfil', admin: 'perfil',
+}
+type NewPr = { id: string; name: string; before: string | null; after: string }
 const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
 /** Busca de exercício pelo nome em português ou apelido em inglês. */
 const exerciseMatches = (e: Exercise, q: string) =>
@@ -141,6 +151,7 @@ export default function App() {
   // Aluno cria treino simples, sem categorizar. Demo libera para testar.
   const canLibrary = demo || isCoach || !!profile?.isAdmin
   const [toast, setToast] = useState('')
+  const [newPrs, setNewPrs] = useState<NewPr[] | null>(null)
   const stateRef = useRef(state); stateRef.current = state
   const week = currentWeek(state.blockStart, state.blockWeeks ?? 8)
 
@@ -149,6 +160,13 @@ export default function App() {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
   }, [state.theme])
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 4000); return () => clearTimeout(t) }, [toast])
+
+  // Tela interna sem permissão (link antigo, troca de perfil) volta ao Perfil.
+  useEffect(() => {
+    if (!profile) return
+    if ((tab === 'alunos' && !isCoach) || (tab === 'admin' && !profile.isAdmin))
+      setTab('perfil')
+  }, [tab, profile, isCoach])
 
   // Notificação tocada: abre na aba certa (?aba=treinos etc. ou com o
   // app já aberto, via mensagem do service worker).
@@ -410,12 +428,22 @@ export default function App() {
     setState((st) => ({ ...st, sessions: [s, ...st.sessions] }))
     if (userId && profile)
       void pushSessionRemote(userId, s, activeWorkout?.remoteId).catch(() => {})
-    const after = prMap({ ...state, sessions: [s, ...state.sessions] })
-    const newPrs = Object.keys(after).filter((id) => after[id].value > (before[id]?.value ?? 0))
-    setToast(newPrs.length
-      ? `Nova PR! ${newPrs.map((id) => exById[id]?.name).filter(Boolean).join(', ')} 🏆`
-      : 'Treino registrado. Bom trabalho! 💪')
-    setActiveWorkout(null); setTab('evolucao')
+    const afterState = { ...state, sessions: [s, ...state.sessions] }
+    const after = prMap(afterState)
+    const prIds = Object.keys(after).filter((id) => after[id].value > (before[id]?.value ?? 0))
+    setActiveWorkout(null)
+    if (prIds.length) {
+      // A conquista aparece na hora, com antes/depois, sem ocupar a barra.
+      setNewPrs(prIds.map((id) => ({
+        id, name: exById[id]?.name ?? id,
+        before: before[id] ? prText(state, id) : null,
+        after: prText(afterState, id),
+      })))
+      setTab('inicio')
+    } else {
+      setToast('Treino registrado. Bom trabalho! 💪')
+      setTab('evolucao')
+    }
   }
 
   async function saveWorkout(w: Workout, newEx: Exercise[]) {
@@ -636,13 +664,10 @@ export default function App() {
       : 'Observação guardada neste aparelho.')
   }
 
-  const tabs = [
-    ...TABS.slice(0, 5),
-    ...(isCoach ? [{ id: 'alunos' as Tab, label: 'Alunos', icon: '👥' }] : []),
-    ...(profile?.isAdmin ? [{ id: 'admin' as Tab, label: 'Administração', icon: '🛡️' }] : []),
-    TABS[5],
-    { id: 'perfil' as Tab, label: 'Perfil', icon: '👤' },
-  ]
+  const tabs = isCoach
+    ? [TABS[0], TABS[1],
+       { id: 'alunos' as Tab, label: 'Alunos', icon: '👥' }, TABS[2]]
+    : TABS
 
   if (supabaseEnabled && !profile && (showAuth || (!demo && !userId))) {
     return (
@@ -748,32 +773,55 @@ export default function App() {
                 createFolder={(name) => void createFolder(name)}
                 renameFolder={(f, name) => void renameFolder(f, name)}
                 deleteFolder={(f) => void deleteFolder(f)}
-                seedM10={profile?.isAdmin ? () => void seedM10() : undefined} />}
-              {tab === 'exercicios' && <Exercises state={state}
+                seedM10={profile?.isAdmin ? () => void seedM10() : undefined}
+                goExercises={() => setTab('exercicios')} />}
+              {tab === 'exercicios' && <Exercises state={state} back={() => setTab('treinos')}
                 add={(e) => setState((st) => ({ ...st, exercises: [...st.exercises, e] }))} />}
-              {tab === 'evolucao' && <Evolution state={state} week={week} />}
-              {tab === 'prs' && <Prs state={state} />}
+              {tab === 'evolucao' && <Evolution state={state} week={week} back={() => setTab('inicio')} />}
+              {tab === 'prs' && <Prs state={state} back={() => setTab('inicio')} />}
               {tab === 'alunos' && profile && userId && <Students profile={profile} coachId={userId}
                 students={students} setStudents={setStudents} toast={setToast}
                 create={() => setCreating(true)} go={setTab} state={state}
                 edit={setEditing} send={setSending}
                 assignments={coachAssignments} setAssignments={setCoachAssignments} />}
               {tab === 'admin' && profile?.isAdmin && userId &&
-                <Admin myId={userId} toast={setToast} seedM10={() => void seedM10()} />}
+                <Admin myId={userId} toast={setToast} seedM10={() => void seedM10()}
+                  back={() => setTab('perfil')} />}
               {tab === 'perfil' && <ProfileScreen state={state} setState={setState}
-                profile={profile} userId={userId} toast={setToast}
+                profile={profile} userId={userId} toast={setToast} go={setTab}
                 onProfileName={(name) => setProfile((pr) => pr ? { ...pr, name } : pr)} />}
               {tab === 'ajustes' && <Settings state={state} setState={setState} toast={setToast}
+                back={() => setTab('perfil')}
                 profile={profile} userId={userId} myCoach={myCoach} demo={demo}
                 signOut={handleSignOut}
                 enterAccount={(mode) => void enterAccount(mode)} />}
             </>}
       </main>
       {toast && <div className="toast">{toast}</div>}
+      {newPrs && <div className="pr-overlay" role="dialog" aria-modal="true" aria-label="Nova PR">
+        <div className="card pr-celebration">
+          <div className="pr-trophy" aria-hidden="true">🏆</div>
+          <h1>Nova PR!</h1>
+          {newPrs.map((pr) => <p className="line" key={pr.id}>
+            <b>{pr.name}</b><br />
+            {pr.before
+              ? <span className="muted">{pr.before} → </span>
+              : <span className="muted">primeira marca: </span>}
+            <b className="pr-after">{pr.after}</b></p>)}
+          <button className="primary big" onClick={() => { setNewPrs(null); setTab('prs') }}>
+            Ver minhas PRs</button>
+          <div className="row gap wrap">
+            <button className="ghost grow" onClick={() => { setNewPrs(null); setTab('evolucao') }}>
+              Evolução</button>
+            <button className="ghost grow" onClick={() => { setNewPrs(null); setTab('inicio') }}>
+              Início</button>
+          </div>
+        </div>
+      </div>}
       <nav className="bottom">
         {tabs.map((t) => (
-          <button key={t.id} className={tab === t.id && !activeWorkout && !creating && !editing && !sending ? 'on' : ''}
-            onClick={() => { setTab(t.id); setActiveWorkout(null); setCreating(false); setEditing(null); setSending(null) }}>
+          <button key={t.id} className={(TAB_PARENT[tab] ?? tab) === t.id && !activeWorkout && !creating && !editing && !sending ? 'on' : ''}
+            onClick={() => { setTab(t.id); setActiveWorkout(null); setCreating(false); setEditing(null); setSending(null); setNewPrs(null) }}>
             <span className="ic">{t.icon}</span>{t.label}
           </button>
         ))}
@@ -784,8 +832,13 @@ export default function App() {
 
 
 
+/* ---------------- Voltar de tela interna ---------------- */
+function BackBar({ label, back }: { label: string; back: () => void }) {
+  return <button className="ghost back-bar" onClick={back}>← {label}</button>
+}
+
 /* ---------------- Administrador ---------------- */
-function Admin({ myId, toast, seedM10 }: { myId: string; toast: (t: string) => void; seedM10: () => void }) {
+function Admin({ myId, toast, seedM10, back }: { myId: string; toast: (t: string) => void; seedM10: () => void; back: () => void }) {
   const [data, setData] = useState<AdminOverview | null>(null)
   const [error, setError] = useState('')
   const [confirm, setConfirm] = useState<{ user: AdminUser; action: string } | null>(null)
@@ -801,14 +854,17 @@ function Admin({ myId, toast, seedM10 }: { myId: string; toast: (t: string) => v
     catch (e) { toast(e instanceof Error ? e.message : 'Não deu certo. Tente de novo.') }
     setBusy(false)
   }
-  if (error) return <div className="card alert"><h2>Administração</h2><p>{error}</p>
-    <button className="ghost" onClick={() => void load()}>Tentar de novo</button></div>
-  if (!data) return <div className="card"><p className="muted">Carregando a visão geral…</p></div>
+  if (error) return <><BackBar label="Perfil" back={back} />
+    <div className="card alert"><h2>Administração</h2><p>{error}</p>
+    <button className="ghost" onClick={() => void load()}>Tentar de novo</button></div></>
+  if (!data) return <><BackBar label="Perfil" back={back} />
+    <div className="card"><p className="muted">Carregando a visão geral…</p></div></>
   const stats: [string, number][] = [
     ['Coaches', data.coaches], ['Alunos', data.alunos], ['Treinos', data.workouts],
     ['Sessões registradas', data.sessions], ['Comentários e observações', data.comments],
   ]
   return <>
+    <BackBar label="Perfil" back={back} />
     <h1>Administração 🛡️</h1>
     <div className="card">
       <h2>Treinos padrão da planilha M10</h2>
@@ -862,7 +918,7 @@ function Admin({ myId, toast, seedM10 }: { myId: string; toast: (t: string) => v
               <b>{u.role === 'coach' ? 'aluno' : 'coach'}</b>?
               {u.role === 'coach' && u.students > 0 &&
                 <> Ele tem {u.students} aluno(s) vinculado(s); os vínculos ficam,
-                mas ele perde a aba Alunos até voltar a ser coach.</>}</>}
+                mas ele perde a área de Alunos até voltar a ser coach.</>}</>}
             {confirm.action === 'admin' && (u.isAdmin
               ? <>Tirar o administrador de <b>{u.name}</b>? Ele volta a ver só os dados dele.</>
               : <>Tornar <b>{u.name}</b> administrador? Ele passa a ver todos os
@@ -1002,7 +1058,7 @@ function LoginScreen({ toast, demo, initialMode, onDone }: {
       </div>
       <button className="ghost big" onClick={demo}>Continuar em modo demonstração (sem conta)</button>
       <p className="muted small">No modo demonstração, tudo fica salvo só neste aparelho,
-        sem coach e sem alunos. Dá para criar conta depois em Ajustes.</p>
+        sem coach e sem alunos. Dá para criar conta depois em Perfil → Ajustes.</p>
     </section>
   )
 }
@@ -1677,7 +1733,7 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
         <summary>O bloco inteiro ({state.blockWeeks ?? 8} semanas)</summary>
         <p className="muted">Você está na semana {week} de {state.blockWeeks ?? 8}. O esforço
           esperado sobe aos poucos e alivia na última semana, para o corpo
-          recuperar. Depois é só começar um bloco novo em Ajustes.</p>
+          recuperar. Depois é só começar um bloco novo em Perfil → Ajustes.</p>
         <div className="weeks">{Array.from({ length: state.blockWeeks ?? 8 }, (_, i) => i + 1)
           .map((w) => (
           <span key={w} className={w === week ? 'wk on' : 'wk'}>S{w}</span>))}</div>
@@ -1740,7 +1796,7 @@ function Hub({ state, week, go }: { state: AppState; week: number; go: (t: Tab) 
 function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, myCoach,
   students, assignments,
   edit, send, onNote, duplicate, togglePlan, updateLibrary, createFolder, renameFolder,
-  deleteFolder, seedM10 }: {
+  deleteFolder, seedM10, goExercises }: {
   state: AppState; start: (w: Workout) => void; create: () => void
   remove: (w: Workout) => void; isCoach: boolean; canLibrary: boolean
   profile: Profile | null; myCoach: { id: string; name: string } | null
@@ -1753,7 +1809,7 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
   createFolder: (name: string) => void
   renameFolder: (f: WorkoutFolder, name: string) => void
   deleteFolder: (f: WorkoutFolder) => void
-  seedM10?: () => void
+  seedM10?: () => void; goExercises: () => void
 }) {
   const [q, setQ] = useState('')
   const [kindFilter, setKindFilter] = useState<'todos' | WorkoutKind>('todos')
@@ -1892,6 +1948,12 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
   return (
     <section>
       <h1>{canLibrary ? 'Biblioteca de treinos' : 'Seus treinos'}</h1>
+      <button className="card pick exercises-link" onClick={goExercises}>
+        <span><b>☰ Exercícios</b>
+          <span className="muted">Buscar e criar exercícios. Na montagem do
+            treino eles também aparecem por busca.</span></span>
+        <span className="faq-chevron" aria-hidden="true">›</span>
+      </button>
       {canLibrary && <>
         <div className="lib-search">
           <span className="lib-search-icon" aria-hidden="true">⌕</span>
@@ -2144,13 +2206,14 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
 }
 
 /* ---------------- Exercícios ---------------- */
-function Exercises({ state, add }: { state: AppState; add: (e: Exercise) => void }) {
+function Exercises({ state, add, back }: { state: AppState; add: (e: Exercise) => void; back: () => void }) {
   const [q, setQ] = useState(''); const [group, setGroup] = useState('Todos')
   const [name, setName] = useState('')
   const list = state.exercises.filter((e) =>
     (group === 'Todos' || e.group === group) && exerciseMatches(e, q))
   return (
     <section>
+      <BackBar label="Treinos" back={back} />
       <h1>Exercícios</h1>
       <input className="search" placeholder="Buscar exercício…" value={q} onChange={(e) => setQ(e.target.value)} />
       <div className="chips">
@@ -2847,7 +2910,7 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
 }
 
 /* ---------------- Evolução ---------------- */
-function Evolution({ state, week }: { state: AppState; week: number }) {
+function Evolution({ state, week, back }: { state: AppState; week: number; back: () => void }) {
   const [exId, setExId] = useState('')
   // Gráfico no tamanho do bloco pessoal (ou do maior bloco registrado).
   const blockWeeks = Math.max(state.blockWeeks ?? 8,
@@ -2872,6 +2935,7 @@ function Evolution({ state, week }: { state: AppState; week: number }) {
 
   return (
     <section>
+      <BackBar label="Início" back={back} />
       <h1>Evolução</h1>
       <div className="card">
         <h2>Esforço do bloco — feito × esperado</h2>
@@ -2920,7 +2984,7 @@ function Evolution({ state, week }: { state: AppState; week: number }) {
 }
 
 /* ---------------- PRs ---------------- */
-function Prs({ state }: { state: AppState }) {
+function Prs({ state, back }: { state: AppState; back: () => void }) {
   const [q, setQ] = useState(''); const [sort, setSort] = useState<'recentes' | 'nome' | 'grupo'>('recentes')
   const prs = prMap(state)
   let list = state.exercises.filter((e) => norm(e.name).includes(norm(q)))
@@ -2930,6 +2994,7 @@ function Prs({ state }: { state: AppState }) {
     : (prs[b.id]?.date ?? '').localeCompare(prs[a.id]?.date ?? ''))
   return (
     <section>
+      <BackBar label="Início" back={back} />
       <h1>Suas PRs <span aria-hidden="true">🏆</span></h1>
       <p className="muted">Os maiores valores que você já registrou, atualizados sozinhos a cada treino.</p>
       <input className="search" placeholder="Buscar exercício…" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -2951,8 +3016,9 @@ function Prs({ state }: { state: AppState }) {
 }
 
 /* ---------------- Ajustes ---------------- */
-function Settings({ state, setState, toast, profile, userId, myCoach, demo, signOut, enterAccount }: {
+function Settings({ state, setState, toast, profile, userId, myCoach, demo, signOut, enterAccount, back }: {
   state: AppState; setState: React.Dispatch<React.SetStateAction<AppState>>; toast: (s: string) => void
+  back: () => void
   profile: Profile | null; userId: string | null
   myCoach: { id: string; name: string } | null; demo: boolean
   signOut: () => Promise<void>; enterAccount: (mode: 'entrar' | 'criar') => void
@@ -2966,14 +3032,15 @@ function Settings({ state, setState, toast, profile, userId, myCoach, demo, sign
   }} />
   return (
     <section>
+      <BackBar label="Perfil" back={back} />
       <h1>Ajustes</h1>
       <div className="card">
         <h2>Sua conta</h2>
         {profile ? <>
           <p><b>{profile.name}</b> · perfil <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}</b>
-            {profile.isAdmin && <> · <b>administrador</b> (aba Administração)</>}</p>
+            {profile.isAdmin && <> · <b>administrador</b> (Administração em Perfil)</>}</p>
           {profile.role === 'coach' && <p className="muted">Seu código de convite para alunos:
-            {' '}<b className="code-inline">{profile.inviteCode}</b> (também está na aba Alunos)</p>}
+            {' '}<b className="code-inline">{profile.inviteCode}</b> (também está em Alunos)</p>}
           {profile.role === 'aluno' && <p className="muted">{myCoach
             ? <>Seu coach: <b>{myCoach.name}</b></>
             : 'Você ainda não está vinculado a um coach. Na tela inicial dá para digitar o código dele.'}</p>}
@@ -3225,10 +3292,10 @@ async function shrinkPhoto(file: File): Promise<string> {
   } finally { URL.revokeObjectURL(url) }
 }
 
-function ProfileScreen({ state, setState, profile, userId, toast, onProfileName }: {
+function ProfileScreen({ state, setState, profile, userId, toast, onProfileName, go }: {
   state: AppState; setState: React.Dispatch<React.SetStateAction<AppState>>
   profile: Profile | null; userId: string | null; toast: (s: string) => void
-  onProfileName: (name: string) => void
+  onProfileName: (name: string) => void; go: (t: Tab) => void
 }) {
   const person = state.person
   const [name, setName] = useState(person.name || profile?.name || '')
@@ -3334,6 +3401,21 @@ function ProfileScreen({ state, setState, profile, userId, toast, onProfileName 
           : 'No modo demonstração, fica só neste aparelho.'}</p>
       </div>
       <Measures state={state} setState={setState} userId={profile ? userId : null} toast={toast} />
+      <h2>Seu progresso e sua conta</h2>
+      <div className="grid2">
+        <button className="card pick" onClick={() => go('evolucao')}>
+          <b>↗ Evolução</b>
+          <span className="muted">Esforço do bloco, progresso e histórico</span></button>
+        <button className="card pick" onClick={() => go('prs')}>
+          <b>★ PRs</b>
+          <span className="muted">{Object.keys(prMap(state)).length} marca(s) registrada(s)</span></button>
+        <button className="card pick" onClick={() => go('ajustes')}>
+          <b>⚙ Ajustes</b>
+          <span className="muted">Conta, notificações, tema, bloco e opinião</span></button>
+        {profile?.isAdmin && <button className="card pick" onClick={() => go('admin')}>
+          <b>🛡️ Administração</b>
+          <span className="muted">Usuários e treinos padrão M10</span></button>}
+      </div>
     </section>
   )
 }
