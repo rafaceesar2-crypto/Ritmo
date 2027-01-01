@@ -4,7 +4,7 @@
   --accent:#4d7c0f;--accent2:#65a30d;--on-accent:#fffdf8;
   --violet:#6d28d9;--violet-strong:#6d28d9;--on-violet:#f5f3ff;--violet-soft:#ede9fe;
   --success:#166534;--danger:#b91c1c;--warn:#92400e;
-  --shadow:0 10px 28px rgba(30,42,34,.10);
+  --shadow:0 10px 28px rgba(30,42,34,.10);--respiro-bg:#efeafd;--respiro-text:#2a2140;--respiro-line:#c9bcf2;
 }
 [data-theme="dark"]{
   color-scheme:dark;
@@ -12,7 +12,7 @@
   --accent:#84cc16;--accent2:#a3e635;--on-accent:#16210a;
   --violet:#a78bfa;--violet-strong:#7c3aed;--on-violet:#f5f3ff;--violet-soft:#2a2140;
   --success:#4ade80;--danger:#f87171;--warn:#fbbf24;
-  --shadow:0 14px 34px rgba(0,0,0,.28);
+  --shadow:0 14px 34px rgba(0,0,0,.28);--respiro-bg:#2e2450;--respiro-text:#f1ecff;--respiro-line:#5b4a8a;
 }
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
@@ -26,12 +26,6 @@ h1{font-family:Georgia,"Times New Roman",serif;font-size:29px;font-weight:650;le
 h2{font-size:18px;margin:6px 0 10px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:0 0 14px;width:100%;text-align:left;color:var(--text);box-shadow:var(--shadow)}
 .hero{border-color:var(--violet);background:linear-gradient(145deg,var(--card),var(--violet-soft))}
-.concept-cover{position:relative;overflow:hidden;padding:0;border-color:var(--violet)}
-.concept-cover img{display:block;width:100%;height:190px;object-fit:cover}
-.concept-cover figcaption{position:absolute;inset:auto 0 0;padding:42px 18px 16px;color:#f6f1e7;
-  background:linear-gradient(transparent,rgba(12,18,14,.92));font-family:Georgia,"Times New Roman",serif;font-size:23px}
-.concept-cover figcaption span{display:block;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;color:#d8e2d2;margin-top:3px}
-.library-cover{height:128px!important}
 .week-badge{background:var(--violet-strong)!important;color:var(--on-violet)!important;border-color:var(--violet-strong)!important}
 .student-badge{background:var(--violet-soft)!important;color:var(--violet)!important;border-color:var(--violet)!important}
 .filter-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;
@@ -226,3 +220,87 @@ summary{cursor:pointer;font-weight:700}
 .pr-celebration h1{margin:4px 0 8px}
 .pr-trophy{font-size:52px;line-height:1}
 .pr-after{color:var(--violet);font-size:19px}
+
+/* Identidade A+B: Noite violeta (atmosfera) + Cadência viva (grafismo).
+   Descarga/descanso/respiro na mesma linguagem, leve e aberta. Sem Caminho C. */
+.top:after{background:
+  repeating-linear-gradient(90deg,transparent 0 26px,var(--violet) 26px 28px,transparent 28px 54px),
+  linear-gradient(90deg,var(--accent) 0 42%,var(--violet) 42% 72%,transparent 72%);
+  background-size:100% 3px,100% 3px;background-repeat:no-repeat}
+.night-cover{position:relative;overflow:hidden;margin:0 0 14px;border:1px solid var(--violet);
+  border-radius:18px;box-shadow:var(--shadow);background:#160d2b}
+.night-cover svg{display:block;width:100%;height:auto;aspect-ratio:640/220}
+.night-forca svg,.night-condicionamento svg{aspect-ratio:640/176}
+.night-cover figcaption{position:absolute;left:0;right:0;bottom:0;padding:34px 18px 14px;color:#f6f1e7;
+  background:linear-gradient(transparent,rgba(10,6,24,.88));
+  font-family:Georgia,"Times New Roman",serif;font-size:23px;line-height:1.15}
+.night-cover figcaption span{display:block;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+  font-size:13px;color:#ddd6fe;margin-top:3px}
+.night-forca figcaption,.night-condicionamento figcaption{font-size:15px;padding:22px 14px 10px;
+  letter-spacing:.04em;text-transform:uppercase}
+.plan-preview .night-cover,.lib-detail .night-cover,.hero .night-cover{margin:10px 0 12px}
+.cadence{margin:8px 0 10px}
+.cadence-svg{display:block;width:100%;height:auto}
+.cadence-line{stroke:var(--line);stroke-width:1}
+.cadence-thread{fill:none;stroke:var(--accent2);stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+.cadence-tick{stroke:var(--violet);stroke-width:2;opacity:.55}
+.cadence-axis{fill:var(--muted);font-size:10px}
+.cadence-done{fill:var(--violet)}
+.cadence-now{fill:var(--accent2);stroke:var(--accent);stroke-width:2}
+.cadence-next{fill:var(--card);stroke:var(--violet);stroke-width:1.8;opacity:.75}
+.cadence-open{fill:none;stroke:var(--violet);stroke-width:2.4;stroke-dasharray:4 3;stroke-linecap:round}
+.cadence-open.on{stroke:var(--accent);stroke-width:3}
+.cadence-legend{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}
+.cadence-current{font-weight:800;color:var(--violet)}
+.cadence-discharge.on{font-weight:800;color:var(--accent)}
+.hub-cadence{display:block;width:100%}
+.hub-cadence .cadence{pointer-events:none}
+.cadence-card{position:relative;overflow:hidden}
+.cadence-card:before{content:"";position:absolute;left:0;right:0;top:0;height:4px;
+  background:repeating-linear-gradient(90deg,var(--accent) 0 18px,transparent 18px 30px,var(--violet) 30px 44px,transparent 44px 58px)}
+.pr-cadence{padding:10px 16px 12px}
+.pr-arc{display:block;width:170px;max-width:70%;height:auto;margin:2px auto 4px}
+.chart-thread{fill:none;stroke:var(--accent2);stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+.respiro-banner{display:flex;align-items:center;gap:14px;margin:0 0 14px;padding:12px 16px;
+  border:1px solid var(--respiro-line);border-radius:18px;color:var(--respiro-text);
+  background:linear-gradient(135deg,var(--respiro-bg),var(--card))}
+.respiro-banner p{margin:2px 0 0;font-size:14px;line-height:1.45}
+.respiro-arc{flex:none;width:92px;height:auto}
+.respiro-label{font-size:11.5px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:var(--violet)}
+.cadence-progress{margin:10px 0 14px}
+.cadence-progress-thread{height:5px;border-radius:99px;background:var(--violet-soft);overflow:hidden}
+.cadence-progress-thread i{display:block;height:100%;border-radius:99px;
+  background:linear-gradient(90deg,var(--violet),var(--accent2));transition:width .25s ease}
+.cadence-progress-ticks{display:flex;justify-content:space-between;margin:5px 1px 4px}
+.cadence-progress-ticks span{width:2px;height:9px;border-radius:2px;background:var(--line)}
+.cadence-progress-ticks span.on{background:var(--accent)}
+/* Descanso = respiro A+B leve: violeta lavado, arco aberto, fio verde suave */
+.timerbar{background:linear-gradient(135deg,var(--respiro-bg),var(--card));color:var(--respiro-text);
+  border:1px solid var(--respiro-line);flex-wrap:wrap}
+.timerbar.ring{background:var(--violet-strong);color:var(--on-violet);border-color:var(--violet-strong)}
+.timerbar.ring .respiro-label{color:#ddd6fe}
+.timer-arc{flex:none;width:56px;height:auto}
+.timer-main{flex:1;min-width:170px}
+.timerbar .bar{width:100%;background:var(--respiro-line);opacity:.9}
+.timerbar .bar i{background:linear-gradient(90deg,var(--violet),var(--accent2))}
+.timer-ticks{display:flex;justify-content:space-between;margin-top:5px}
+.timer-ticks span{width:2px;height:8px;border-radius:2px;background:var(--respiro-line)}
+.timer-ticks span.on{background:var(--accent)}
+.timerbar button{border-color:var(--respiro-line)}
+/* Barra inferior: fio de cadência no topo e ponto verde no destino ativo */
+.bottom{border-top:0;box-shadow:0 -1px 0 var(--line),0 -4px 0 -3px var(--violet-soft)}
+.bottom:before{content:"";position:absolute;left:0;right:0;top:0;height:3px;
+  background:repeating-linear-gradient(90deg,transparent 0 30px,var(--violet) 30px 32px,transparent 32px 62px)}
+.bottom button{position:relative}
+.bottom button.on{box-shadow:none}
+.cadence-dot{width:6px;height:6px;border-radius:50%;background:transparent;margin-top:1px}
+.bottom button.on .cadence-dot{background:var(--accent2);box-shadow:0 0 0 3px var(--violet-soft)}
+@media (prefers-reduced-motion:reduce){
+  .timerbar.ring{animation:none}
+  .cadence-progress-thread i,.plan-preview,.lib-detail{transition:none;animation:none}
+}
+@media (max-width:420px){
+  .timer-arc{display:none}
+  .respiro-arc{width:70px}
+  .night-cover figcaption{font-size:20px}
+}

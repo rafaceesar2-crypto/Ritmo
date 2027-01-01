@@ -433,14 +433,23 @@ com texto livre de spam: título e texto são montados no servidor.
   em linguagem simples (RPE, PR, blocos, coach, notificações, privacidade
   e contato do administrador), notificações, tema claro/escuro/sistema,
   bloco de treino, seção "Sua opinião" e restauração dos dados do aparelho.
-- **Identidade visual**: tema escuro grafite-esverdeado como padrão,
-  verde claro vivo nas ações e no sucesso, violeta com presença em faixa
-  de identidade, selos de semana, aba ativa, estados selecionados,
-  gráficos secundários e destaques de conquista; sem laranja, com alerta
-  âmbar e erro vermelho sempre acompanhados de texto. Tema claro
-  correspondente em creme, verde fechado e violeta fechado. Ícone
-  kettlebell/R em creme, violeta e verde sobre grafite, e só duas imagens
-  de conceito (capa noturna no Início e kettlebell na biblioteca).
+- **Identidade visual A+B** (aprovada por Rafael em 2027-01-01, sem o
+  Caminho C): **A · Noite violeta** como atmosfera — entrada e Início com
+  arcos escuros, crepúsculo violeta, fio verde de luz e sombra de
+  kettlebell, sem nenhuma pessoa treinando — e **B · Cadência viva** como
+  grafismo do sistema: pauta de semanas do bloco (semana leve e descarga
+  rotuladas), arcos, ticks em intervalos e fio verde no hub, no progresso,
+  na Evolução, nas PRs, na barra inferior e no descanso. Descarga, descanso
+  e respiro na mesma linguagem A+B leve e aberta (violeta lavado, arco
+  aberto, cadência espaçada, fio verde suave, rótulo "Descarga · respiro"),
+  sem natureza, trilha ou neblina. Capas por tipo só no Início e no detalhe
+  do treino (força: kettlebell violeta; só condicionamento: arcos
+  desenhados); a biblioteca segue densa, sem imagem por item. Tudo em
+  SVG/CSS, sem imagem pesada: as fotos antigas com pessoa
+  (`public/images/capa-noturna.webp` e `kettlebell-biblioteca.webp`) foram
+  removidas. Base mantida: tema escuro grafite-esverdeado, verde claro vivo
+  nas ações, violeta nos selos/seleções/conquistas, sem laranja, tema claro
+  em creme/verde fechado/violeta fechado e ícone kettlebell/R.
 - **Idioma**: interface em **português brasileiro**, mantendo em inglês só
   os termos consagrados que o Rafael pediu: **coach, workout, Sets, Reps
   e RPE** (e PR, explicado nas perguntas frequentes). Os textos ficam

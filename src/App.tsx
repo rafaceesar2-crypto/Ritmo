@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   AppState, BlockWeeks, EFFORTS, EffortLevel, Exercise, GROUPS, LOAD_GUIDES,
   LoadGuide, M10_EXTRA_EXERCISES,
@@ -121,6 +121,194 @@ const personLine = (person?: PersonProfile | null) => {
     person.heightCm ? `${fmtNum(person.heightCm / 100)} m` : null,
     bmi ? `IMC ${fmtNum(bmi.value)}` : null].filter(Boolean)
   return parts.length ? parts.join(' · ') : null
+}
+
+/* ---------------- Identidade visual A+B (aprovada por Rafael) ----------------
+ * A · Noite violeta: atmosfera de arcos escuros, crepúsculo violeta, fio
+ *     verde de luz e sombra de kettlebell. Nenhuma pessoa treinando.
+ * B · Cadência viva: pauta de semanas do bloco, arcos, ticks em intervalos
+ *     e fio verde que avança (hub, progresso, Evolução, PRs, barra, descanso).
+ * Descarga/descanso/respiro na mesma linguagem A+B, leve e aberta: violeta
+ * lavado, arco aberto, cadência espaçada e fio verde suave. Sem o Caminho C
+ * (nada de natureza, trilha ou neblina). Tudo em SVG/CSS, sem imagem pesada. */
+function KettlebellShape({ x, y, scale = 1, fill, opacity = 1, blur = false }: {
+  x: number; y: number; scale?: number; fill: string; opacity?: number; blur?: boolean
+}) {
+  return (
+    <g transform={`translate(${x} ${y}) scale(${scale})`} opacity={opacity}
+      style={blur ? { filter: 'blur(7px)' } : undefined}>
+      <path d="M-26 6 V-16 a26 26 0 0 1 52 0 V6" fill="none" stroke={fill} strokeWidth="13" />
+      <circle cx="0" cy="30" r="34" fill={fill} />
+    </g>
+  )
+}
+
+/** Capa subjetiva A+B. `entrada` é a Noite violeta; `forca` e
+ *  `condicionamento` são as capas por tipo (só no Início e no detalhe,
+ *  nunca na lista densa da biblioteca); `respiro` é a versão leve. */
+function NightCover({ variant, title, sub }: {
+  variant: 'entrada' | 'forca' | 'condicionamento' | 'respiro'
+  title?: string; sub?: string
+}) {
+  const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
+  const respiro = variant === 'respiro'
+  return (
+    <figure className={`night-cover night-${variant}`} aria-hidden="true">
+      <svg viewBox="0 0 640 220" preserveAspectRatio="xMidYMid slice" focusable="false">
+        <defs>
+          <linearGradient id={`nc-bg-${uid}`} x1="0" y1="0" x2="1" y2="1">
+            {respiro
+              ? <><stop offset="0" stopColor="#e9e4fb" /><stop offset=".55" stopColor="#d9cff7" />
+                  <stop offset="1" stopColor="#f6f1e7" /></>
+              : <><stop offset="0" stopColor="#0c120e" /><stop offset=".55" stopColor="#1b1033" />
+                  <stop offset="1" stopColor="#2a1245" /></>}
+          </linearGradient>
+          <linearGradient id={`nc-sky-${uid}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#3b1d6e" /><stop offset=".55" stopColor="#7c3aed" />
+            <stop offset=".85" stopColor="#c4b5fd" /><stop offset="1" stopColor="#ede9fe" />
+          </linearGradient>
+          <linearGradient id={`nc-floor-${uid}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#7c3aed" stopOpacity={.45} />
+            <stop offset="1" stopColor="#7c3aed" stopOpacity={0} />
+          </linearGradient>
+        </defs>
+        <rect width="640" height="220" fill={`url(#nc-bg-${uid})`} />
+        {respiro ? <>
+          {/* Arco aberto, cadência espaçada, fio verde suave */}
+          <path d="M120 196 V104 a92 92 0 0 1 184 0" fill="none" stroke="#6d28d9"
+            strokeWidth="3" strokeLinecap="round" opacity=".55" />
+          <path d="M168 196 V118 a68 68 0 0 1 136 0" fill="none" stroke="#6d28d9"
+            strokeWidth="2" strokeLinecap="round" opacity=".3" />
+          <path d="M40 168 C160 140 260 182 380 156 S560 128 616 142" fill="none"
+            stroke="#65a30d" strokeWidth="3" strokeLinecap="round" opacity=".75" />
+          {[70, 150, 230, 310, 390, 470, 550].map((x, i) => (
+            <g key={x}>
+              <line x1={x} y1="186" x2={x} y2="198" stroke="#6d28d9" strokeWidth="2" opacity=".45" />
+              <circle cx={x} cy={164 - (i % 3) * 8} r="4" fill="#84cc16" opacity=".8" />
+            </g>
+          ))}
+        </> : <>
+          {/* Arcos escuros de arquitetura */}
+          {[70, 150, 230].map((x, i) => (
+            <path key={x} d={`M${x} 220 V92 a${86 - i * 14} ${86 - i * 14} 0 0 1 ${172 - i * 28} 0 V220`}
+              fill="none" stroke={i === 0 ? '#000000' : '#a78bfa'}
+              strokeWidth={i === 0 ? 26 : 2} opacity={i === 0 ? .42 : .34 - i * .1} />
+          ))}
+          {/* Janela para o crepúsculo violeta, sem paisagem nem pessoa */}
+          <path d="M430 196 V58 a74 74 0 0 1 148 0 V196 Z" fill={`url(#nc-sky-${uid})`} opacity=".92" />
+          <line x1="504" y1="8" x2="504" y2="196" stroke="#0c120e" strokeWidth="7" opacity=".8" />
+          <line x1="430" y1="118" x2="578" y2="118" stroke="#0c120e" strokeWidth="5" opacity=".55" />
+          <ellipse cx="478" cy="66" rx="52" ry="10" fill="#2a1245" opacity=".35" />
+          <ellipse cx="540" cy="92" rx="44" ry="8" fill="#2a1245" opacity=".28" />
+          {/* Piso com reflexo violeta */}
+          <rect x="0" y="196" width="640" height="24" fill={`url(#nc-floor-${uid})`} />
+          {variant === 'forca' && <>
+            <KettlebellShape x={300} y={118} scale={1.15} fill="#7c3aed" opacity={.95} />
+            <KettlebellShape x={372} y={142} scale={1.25} fill="#000000" opacity={.4} blur />
+          </>}
+          {variant === 'condicionamento' && <>
+            {[0, 1, 2].map((i) => (
+              <path key={i} d={`M${96 + i * 34} 196 a${118 - i * 26} ${118 - i * 26} 0 0 1 ${236 - i * 52} 0`}
+                fill="none" stroke="#a78bfa" strokeWidth="2.5" opacity={.65 - i * .18} />
+            ))}
+            <path d="M36 150 C130 104 210 178 310 132 S500 92 612 124" fill="none"
+              stroke="#a3e635" strokeWidth="3.5" strokeLinecap="round" />
+            {[70, 150, 230, 310, 390, 470, 550].map((x, i) => (
+              <g key={x}>
+                <line x1={x} y1="162" x2={x} y2="176" stroke="#c4b5fd" strokeWidth="2" opacity=".6" />
+                <circle cx={x} cy={140 - (i % 3) * 14} r="4.5" fill="#a3e635" />
+              </g>
+            ))}
+          </>}
+          {variant === 'entrada' &&
+            <KettlebellShape x={118} y={126} scale={1.3} fill="#000000" opacity={.55} blur />}
+          {/* Fio verde de luz */}
+          <line x1="24" y1="196" x2="616" y2="196" stroke="#a3e635" strokeWidth="7" opacity=".22" strokeLinecap="round" />
+          <line x1="24" y1="196" x2="616" y2="196" stroke="#a3e635" strokeWidth="2.5" strokeLinecap="round" />
+        </>}
+      </svg>
+      {title && <figcaption>{title}{sub && <span>{sub}</span>}</figcaption>}
+    </figure>
+  )
+}
+
+/** Pauta de semanas do bloco (B): ticks em intervalos, fio verde que sobe
+ *  com o esforço e alivia na descarga; semana leve e descarga rotuladas,
+ *  semana atual acesa em verde, fechadas em violeta. */
+function CadenceStaff({ weeks, week }: { weeks: number; week: number }) {
+  const W = 320, x0 = 18, x1 = W - 18
+  const pts = Array.from({ length: weeks }, (_, i) => {
+    const last = i === weeks - 1
+    const level = last ? .3 : .42 + (weeks > 1 ? (i / (weeks - 1)) * .52 : 0)
+    return { n: i + 1, x: weeks > 1 ? x0 + (i * (x1 - x0)) / (weeks - 1) : W / 2,
+      y: 50 - level * 34, last }
+  })
+  const line = pts.map((pt, i) => `${i ? 'L' : 'M'}${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(' ')
+  return (
+    <div className="cadence">
+      <svg viewBox={`0 0 ${W} 76`} className="cadence-svg" role="img"
+        aria-label={`Pauta do bloco: semana ${week} de ${weeks}, semana 1 leve, semana ${weeks} de descarga`}>
+        {[20, 32, 44].map((y) => (
+          <line key={y} x1={x0 - 8} y1={y} x2={x1 + 8} y2={y} className="cadence-line" />
+        ))}
+        <path d={line} className="cadence-thread" />
+        {pts.map((pt) => (
+          <g key={pt.n}>
+            <line x1={pt.x} y1="56" x2={pt.x} y2="62" className="cadence-tick" />
+            {pt.last
+              ? <circle cx={pt.x} cy={pt.y} r="6.5" className={
+                  pt.n === week ? 'cadence-open on' : 'cadence-open'} />
+              : <circle cx={pt.x} cy={pt.y} r={pt.n === week ? 6 : 4.5} className={
+                  pt.n === week ? 'cadence-now' : pt.n < week ? 'cadence-done' : 'cadence-next'} />}
+            <text x={pt.x} y="74" textAnchor="middle" className="cadence-axis">S{pt.n}</text>
+          </g>
+        ))}
+      </svg>
+      <div className="cadence-legend">
+        <span>S1 · leve</span>
+        <span className="cadence-current">semana {week} de {weeks}</span>
+        <span className={week >= weeks ? 'cadence-discharge on' : 'cadence-discharge'}>
+          S{weeks} · descarga</span>
+      </div>
+    </div>
+  )
+}
+
+/** Respiro da descarga na linguagem A+B leve e aberta. */
+function RespiroBanner({ text }: { text: string }) {
+  return (
+    <div className="respiro-banner">
+      <svg viewBox="0 0 120 64" className="respiro-arc" aria-hidden="true" focusable="false">
+        <path d="M14 58 V34 a30 30 0 0 1 60 0" fill="none" stroke="#6d28d9"
+          strokeWidth="3" strokeLinecap="round" opacity=".6" />
+        <path d="M6 50 C36 40 66 56 114 44" fill="none" stroke="#65a30d"
+          strokeWidth="3" strokeLinecap="round" opacity=".8" />
+        {[22, 52, 82, 108].map((x) => (
+          <line key={x} x1={x} y1="54" x2={x} y2="61" stroke="#6d28d9" strokeWidth="2" opacity=".45" />
+        ))}
+      </svg>
+      <div>
+        <span className="respiro-label">Descarga · respiro</span>
+        <p>{text}</p>
+      </div>
+    </div>
+  )
+}
+
+/** Progresso em cadência: ticks em intervalos com fio verde avançando. */
+function CadenceProgress({ done, total, label }: { done: number; total: number; label: string }) {
+  const pct = total ? Math.min(100, (done / total) * 100) : 0
+  return (
+    <div className="cadence-progress" role="img" aria-label={label}>
+      <div className="cadence-progress-thread"><i style={{ width: `${pct}%` }} /></div>
+      <div className="cadence-progress-ticks" aria-hidden="true">
+        {Array.from({ length: Math.max(1, total) }, (_, i) => (
+          <span key={i} className={i < done ? 'on' : ''} />
+        ))}
+      </div>
+      <span className="muted small">{label}</span>
+    </div>
+  )
 }
 
 export default function App() {
@@ -778,7 +966,7 @@ export default function App() {
               {tab === 'exercicios' && <Exercises state={state} back={() => setTab('treinos')}
                 add={(e) => setState((st) => ({ ...st, exercises: [...st.exercises, e] }))} />}
               {tab === 'evolucao' && <Evolution state={state} week={week} back={() => setTab('inicio')} />}
-              {tab === 'prs' && <Prs state={state} back={() => setTab('inicio')} />}
+              {tab === 'prs' && <Prs state={state} week={week} back={() => setTab('inicio')} />}
               {tab === 'alunos' && profile && userId && <Students profile={profile} coachId={userId}
                 students={students} setStudents={setStudents} toast={setToast}
                 create={() => setCreating(true)} go={setTab} state={state}
@@ -800,7 +988,14 @@ export default function App() {
       {toast && <div className="toast">{toast}</div>}
       {newPrs && <div className="pr-overlay" role="dialog" aria-modal="true" aria-label="Nova PR">
         <div className="card pr-celebration">
-          <div className="pr-trophy" aria-hidden="true">🏆</div>
+          <svg viewBox="0 0 160 84" className="pr-arc" aria-hidden="true" focusable="false">
+            <path d="M28 76 a52 52 0 0 1 104 0" fill="none" stroke="#7c3aed" strokeWidth="5" strokeLinecap="round" />
+            <path d="M14 70 C54 52 104 78 148 58" fill="none" stroke="#84cc16" strokeWidth="4" strokeLinecap="round" />
+            <circle cx="132" cy="76" r="6" fill="#84cc16" />
+            {[40, 80, 120].map((x) => (
+              <line key={x} x1={x} y1="74" x2={x} y2="82" stroke="#a78bfa" strokeWidth="2.5" />
+            ))}
+          </svg>
           <h1>Nova PR!</h1>
           {newPrs.map((pr) => <p className="line" key={pr.id}>
             <b>{pr.name}</b><br />
@@ -822,7 +1017,7 @@ export default function App() {
         {tabs.map((t) => (
           <button key={t.id} className={(TAB_PARENT[tab] ?? tab) === t.id && !activeWorkout && !creating && !editing && !sending ? 'on' : ''}
             onClick={() => { setTab(t.id); setActiveWorkout(null); setCreating(false); setEditing(null); setSending(null); setNewPrs(null) }}>
-            <span className="ic">{t.icon}</span>{t.label}
+            <span className="ic">{t.icon}</span>{t.label}<span className="cadence-dot" aria-hidden="true" />
           </button>
         ))}
       </nav>
@@ -1025,6 +1220,8 @@ function LoginScreen({ toast, demo, initialMode, onDone }: {
 
   return (
     <section>
+      <NightCover variant="entrada" title="Treino com direção"
+        sub="Constância, esforço certo e acompanhamento de perto." />
       <h1>{mode === 'criar' ? 'Criar sua conta' : 'Entrar no Ritmo'}</h1>
       <p className="muted">Com conta, o <b>coach</b> monta treinos e envia para os alunos,
         e o <b>aluno</b> recebe o treino pronto no perfil dele.</p>
@@ -1545,13 +1742,12 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
   const [peek, setPeek] = useState<Record<string, number>>({})
   return (
     <section>
-      <figure className="card concept-cover">
-        <img src="/images/capa-noturna.webp" alt="" />
-        <figcaption>Treino com direção
-          <span>Constância, esforço certo e acompanhamento de perto.</span>
-        </figcaption>
-      </figure>
+      <NightCover variant="entrada" title="Treino com direção"
+        sub="Constância, esforço certo e acompanhamento de perto." />
       <h1>O que você vai treinar hoje?</h1>
+      {week >= (state.blockWeeks ?? 8) && (
+        <RespiroBanner text="Você está na semana de descarga do bloco: esforço mais leve para o corpo recuperar e voltar mais forte no próximo bloco." />
+      )}
       {profile?.role === 'aluno' && expiringMine.map((w) => (
         <div className="card alert" key={w.id}>
           <b>⏰ {expiryText(w.blockEnd)}</b>
@@ -1611,6 +1807,12 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
                 <span className="plan-chevron" aria-hidden="true">⌄</span>
               </button>
               {open && <div className="plan-preview">
+                <NightCover variant={isCond(w) ? 'condicionamento' : 'forca'}
+                  title={isCond(w) ? 'Só condicionamento' : 'Força'} />
+                {!isCond(w) && <CadenceStaff weeks={workoutBlockWeeks(w)} week={wWeek} />}
+                {!isCond(w) && wWeek >= workoutBlockWeeks(w) && (
+                  <RespiroBanner text="Semana de descarga deste treino: carga e esforço mais leves, sem parar." />
+                )}
                 {blockLine(w) && <p className="muted small plan-blockline">{blockLine(w)}</p>}
                 {!isCond(w) && <div className="peek-weeks">
                   <span className="muted small">Você está na <b>semana {wWeek} de{' '}
@@ -1672,6 +1874,10 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
       )}
       {myWorkouts.length === 0 && (today ? (
         <div className="card hero">
+          <NightCover variant={isCond(today) ? 'condicionamento' : 'forca'}
+            title={isCond(today) ? 'Só condicionamento' : 'Força'} />
+          {!isCond(today) && <CadenceStaff weeks={workoutBlockWeeks(today)}
+            week={workoutWeek(today, state)} />}
           <div className="muted small">{today.origin === 'coach'
             ? `TREINO DO COACH${today.coachName ? ` · ${today.coachName.toUpperCase()}` : ''}`
             : 'TREINO DE HOJE'}</div>
@@ -1734,9 +1940,7 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
         <p className="muted">Você está na semana {week} de {state.blockWeeks ?? 8}. O esforço
           esperado sobe aos poucos e alivia na última semana, para o corpo
           recuperar. Depois é só começar um bloco novo em Perfil → Ajustes.</p>
-        <div className="weeks">{Array.from({ length: state.blockWeeks ?? 8 }, (_, i) => i + 1)
-          .map((w) => (
-          <span key={w} className={w === week ? 'wk on' : 'wk'}>S{w}</span>))}</div>
+        <CadenceStaff weeks={state.blockWeeks ?? 8} week={week} />
       </details>
     </section>
   )
@@ -1767,6 +1971,12 @@ function Hub({ state, week, go }: { state: AppState; week: number; go: (t: Tab) 
   const latestPr = Object.entries(prs).sort((a, b) => b[1].date.localeCompare(a[1].date))[0]
   return <>
     <h2>Seu painel</h2>
+    <button className="card pick hub-cadence" onClick={() => go('evolucao')}>
+      <b>Seu bloco em cadência</b>
+      <CadenceStaff weeks={state.blockWeeks ?? 8} week={week} />
+      <span className="muted">Semana leve no começo, descarga no fim.
+        Toque para ver a Evolução.</span>
+    </button>
     <div className="grid2">
       <button className="card pick" onClick={() => go('perfil')}>
         <b>{person.weightKg ? `${fmtNum(person.weightKg)} kg` : 'Peso e IMC'}</b>
@@ -1778,12 +1988,12 @@ function Hub({ state, week, go }: { state: AppState; week: number; go: (t: Tab) 
         <span className="muted">{last
           ? `Última avaliação ${fmtDate(last.date)}${biggest ? ` · maior variação: ${biggest}` : ''}`
           : 'Registre sua primeira avaliação'}</span></button>
-      <button className="card pick" onClick={() => go('evolucao')}>
+      <button className="card pick cadence-card" onClick={() => go('evolucao')}>
         <b>Evolução</b>
         <span className="muted">{avgDone != null && expAvg
           ? `Esforço da semana ${fmtNum(avgDone)} de 10 (esperado ${expAvg[0]}–${expAvg[1]})`
           : 'Registre um treino para ver seu esforço'}</span></button>
-      <button className="card pick" onClick={() => go('prs')}>
+      <button className="card pick cadence-card" onClick={() => go('prs')}>
         <b>{latestPr ? prText(state, latestPr[0]) : 'PRs'}</b>
         <span className="muted">{latestPr
           ? `PR mais recente: ${state.exercises.find((e) => e.id === latestPr[0])?.name ?? ''}`
@@ -1880,6 +2090,13 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
 
 
   const workoutDetail = (w: Workout) => (<>
+          <NightCover variant={isCond(w) ? 'condicionamento' : 'forca'}
+            title={isCond(w) ? 'Só condicionamento' : 'Força'} />
+          {!isCond(w) && <CadenceStaff weeks={workoutBlockWeeks(w)}
+            week={workoutWeek(w, state)} />}
+          {!isCond(w) && workoutWeek(w, state) >= workoutBlockWeeks(w) && (
+            <RespiroBanner text="Semana de descarga deste treino: carga e esforço mais leves, sem parar." />
+          )}
           {canLibrary && w.origin !== 'coach' && <p className="muted small">
             {folderName(w) ? `📁 ${folderName(w)}` : 'Sem pasta'}
             {(w.tags ?? []).length ? ` · ${(w.tags ?? []).map((t) => `🏷️ ${t}`).join(' ')}` : ''}
@@ -2799,6 +3016,14 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
         <button className="ghost" onClick={() => confirm('Sair sem salvar este treino?') && onCancel()}>Sair</button></div>
       {!isCond(workout) && <p><span className="badge week-badge">
         Semana {week} de {weeks}</span></p>}
+      {!isCond(workout) && <CadenceStaff weeks={weeks} week={week} />}
+      {!isCond(workout) && week >= weeks && (
+        <RespiroBanner text="Semana de descarga: termine com esforço leve e saia recuperado." />
+      )}
+      {!isCond(workout) && sets.length > 0 && (
+        <CadenceProgress done={doneCount} total={sets.length}
+          label={`${doneCount} de ${sets.length} séries concluídas`} />
+      )}
       <p className="muted">Esforço esperado hoje: <b>{exp[0]}–{exp[1]} de 10</b> ({EFFORTS[workout.effort].label.toLowerCase()}).
         {rpes.length > 0 && <> RPE definido pelo coach para a semana {week}:{' '}
           <b>{[...new Set(rpes)].map((r) => fmtNum(r)).join(', ')}</b>.</>}
@@ -2891,11 +3116,23 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
 
       {timer && (
         <div className={timer.left <= 0 ? 'timerbar ring' : 'timerbar'}>
-          <div>
+          <svg viewBox="0 0 72 56" className="timer-arc" aria-hidden="true" focusable="false">
+            <path d="M10 50 V28 a24 24 0 0 1 48 0" fill="none" stroke="#6d28d9"
+              strokeWidth="3.5" strokeLinecap="round" opacity=".65" />
+            <circle cx="58" cy="50" r="4" fill="#65a30d" />
+          </svg>
+          <div className="timer-main">
             <div className="timerclock">{timer.left <= 0 ? 'Vai!' :
               `${Math.floor(timer.left / 60)}:${String(timer.left % 60).padStart(2, '0')}`}</div>
-            <div className="small">Descanso · próximo: {timer.next}</div>
+            <div className="small"><span className="respiro-label">Descanso · respiro</span>
+              {' '}· próximo: {timer.next}</div>
             <div className="bar"><i style={{ width: `${Math.max(0, timer.left / timer.total) * 100}%` }} /></div>
+            <div className="timer-ticks" aria-hidden="true">
+              {Array.from({ length: 10 }, (_, i) => (
+                <span key={i} className={
+                  i / 10 < (timer.total ? timer.left / timer.total : 0) ? 'on' : ''} />
+              ))}
+            </div>
           </div>
           <div className="row gap">
             <button onClick={() => setTimer({ ...timer, left: Math.max(0, timer.left - 15) })}>−15s</button>
@@ -2939,7 +3176,10 @@ function Evolution({ state, week, back }: { state: AppState; week: number; back:
       <h1>Evolução</h1>
       <div className="card">
         <h2>Esforço do bloco — feito × esperado</h2>
+        <CadenceStaff weeks={blockWeeks} week={Math.min(week, blockWeeks)} />
         <svg viewBox={`0 0 ${blockWeeks === 4 ? 176 : 320} 150`} className="chart" role="img" aria-label="Gráfico de esforço por semana">
+          <path className="chart-thread" d={weeks.map(({ done }, i) => done === null ? '' :
+            `${weeks.slice(0, i).some((x) => x.done !== null) ? 'L' : 'M'}${29 + i * 38} ${132 - done * 12}`).join(' ')} />
           {weeks.map(({ w, done, exp }, i) => {
             const x = 18 + i * 38, y = (v: number) => 132 - v * 12
             return <g key={w}>
@@ -2984,7 +3224,7 @@ function Evolution({ state, week, back }: { state: AppState; week: number; back:
 }
 
 /* ---------------- PRs ---------------- */
-function Prs({ state, back }: { state: AppState; back: () => void }) {
+function Prs({ state, week, back }: { state: AppState; week: number; back: () => void }) {
   const [q, setQ] = useState(''); const [sort, setSort] = useState<'recentes' | 'nome' | 'grupo'>('recentes')
   const prs = prMap(state)
   let list = state.exercises.filter((e) => norm(e.name).includes(norm(q)))
@@ -2997,6 +3237,9 @@ function Prs({ state, back }: { state: AppState; back: () => void }) {
       <BackBar label="Início" back={back} />
       <h1>Suas PRs <span aria-hidden="true">🏆</span></h1>
       <p className="muted">Os maiores valores que você já registrou, atualizados sozinhos a cada treino.</p>
+      <div className="card pr-cadence">
+        <CadenceStaff weeks={state.blockWeeks ?? 8} week={week} />
+      </div>
       <input className="search" placeholder="Buscar exercício…" value={q} onChange={(e) => setQ(e.target.value)} />
       <div className="chips">
         {([['recentes', 'Mais recentes'], ['nome', 'Nome'], ['grupo', 'Grupo']] as const).map(([k, label]) => (
@@ -3403,10 +3646,10 @@ function ProfileScreen({ state, setState, profile, userId, toast, onProfileName,
       <Measures state={state} setState={setState} userId={profile ? userId : null} toast={toast} />
       <h2>Seu progresso e sua conta</h2>
       <div className="grid2">
-        <button className="card pick" onClick={() => go('evolucao')}>
+        <button className="card pick cadence-card" onClick={() => go('evolucao')}>
           <b>↗ Evolução</b>
           <span className="muted">Esforço do bloco, progresso e histórico</span></button>
-        <button className="card pick" onClick={() => go('prs')}>
+        <button className="card pick cadence-card" onClick={() => go('prs')}>
           <b>★ PRs</b>
           <span className="muted">{Object.keys(prMap(state)).length} marca(s) registrada(s)</span></button>
         <button className="card pick" onClick={() => go('ajustes')}>
