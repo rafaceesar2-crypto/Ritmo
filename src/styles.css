@@ -304,3 +304,32 @@ summary{cursor:pointer;font-weight:700}
   .respiro-arc{width:70px}
   .night-cover figcaption{font-size:20px}
 }
+
+/* Plano/bloco inteiro: coach, aluno e plano próprio */
+.plan-block-card{border-color:var(--violet)}
+.plan-origin{display:block;font-size:11.5px;font-weight:850;letter-spacing:.13em;text-transform:uppercase;color:var(--violet);margin-bottom:2px}
+.plan-block-card h2{margin:0}
+.plan-slots{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+.plan-slot{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+.plan-slot.next{border-color:var(--accent);box-shadow:0 0 0 2px var(--violet-soft)}
+.plan-slot.done{opacity:.78}
+.plan-slot-label{flex:none;width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--violet);color:var(--on-violet,#fff);font-weight:850}
+.plan-slot.done .plan-slot-label{background:var(--accent);color:var(--on-accent)}
+.plan-slot-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.plan-end{padding:12px;border-radius:14px;background:var(--violet-soft);margin:10px 0}
+.plan-editor-tools{border-color:var(--violet)}
+.check-line{display:flex;gap:10px;align-items:flex-start;padding:12px 0;cursor:pointer}
+.check-line input{width:22px;height:22px;flex:none;margin-top:1px}
+.check-line span{display:flex;flex-direction:column;gap:2px}
+.plan-editor-slots{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+.plan-editor-slot{border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.plan-editor-main{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:14px;background:var(--card)}
+.plan-editor-actions{display:flex;gap:6px;flex-wrap:wrap;padding:8px 12px;border-top:1px solid var(--line);background:var(--violet-soft)}
+.plan-editor-actions button{padding:7px 10px;border-radius:999px;border:1px solid var(--line);background:var(--card);font-size:13px}
+.plan-editor-actions button:disabled{opacity:.45}
+.attention-panel{border-color:var(--violet)}
+.attention-line{padding:12px 0}
+@media (max-width:420px){
+  .plan-slot{align-items:flex-start;flex-wrap:wrap}
+  .plan-slot button{margin-left:50px}
+}

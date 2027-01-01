@@ -205,6 +205,13 @@ São três contas gratuitas. Faça nesta ordem:
      precisa da migração. O RPE por semana, as perguntas frequentes, a
      busca de exercícios e a localização pt-BR **não pedem migração
      nova**: o RPE viaja dentro da progressão que essa migração criou.
+   - **Atualização dos planos/blocos (quem já publicou)?** Rode só a
+     [`supabase/migracao-planos.sql`](supabase/migracao-planos.sql) no SQL
+     Editor (uma vez; rodar de novo não quebra nada e não apaga dados).
+     Ela cria a tabela de planos, marca treino individual fora da
+     biblioteca e liga sessão ao plano. Sem ela, plano fica só neste
+     aparelho e o app avisa na tela; dados existentes continuam. Quem
+     rodar o `schema.sql` atual já recebe tudo junto.
 3. Vá em **Settings → API** e copie dois valores: a **Project URL** e a
    chave **anon public**. Você vai usar os dois na Vercel.
 4. (Recomendado para teste) Em **Authentication → Providers → Email**,
@@ -383,9 +390,30 @@ com texto livre de spam: título e texto são montados no servidor.
   novo não duplica.
 - **Administração** (só administrador): visão geral com contadores, lista de
   usuários e gestão de contas (perfil, administrador, remoção).
-- **Alunos** (só coach): código de convite, avisos de bloco vencendo com
-  renovação, observações dos alunos, lista de alunos e ficha de cada um
-  (evolução, PRs, comentários, ajustes).
+- **Planos/blocos inteiros**: coach monta o bloco do aluno e qualquer
+  pessoa monta o próprio plano, mesmo sem coach. Estrutura da semana
+  primeiro (**A B**, **A B C**, **A B C D**, **A B A B** ou personalizada),
+  com adicionar, tirar, repetir e reordenar posições; bloco de **4
+  semanas** por padrão, 8 opcional. Tocar numa posição abre direto a
+  montagem do treino, sem etapa de biblioteca; a biblioteca é só um
+  atalho discreto para puxar modelo. Treino do plano nasce **individual**
+  e não entra na biblioteca; a opção **"Salvar também na biblioteca para
+  reutilizar"**, desligada por padrão, salva uma cópia reutilizável.
+  Editar modelo da biblioteca dentro do plano vira cópia individual, sem
+  alterar o original. **A B A B** são dois treinos repetidos: editar uma
+  ocorrência reflete na outra, com opção de separar. A semana vale para
+  o plano inteiro e aparece dentro do plano, na pauta e no detalhe, sem
+  selo no topo. Plano próprio e plano do coach ficam claramente
+  separados e coexistem. Ao fim do bloco, o aluno recebe aviso para
+  olhar a evolução, com atalho; o coach vê bloco terminado/aluno avisado.
+  Na Evolução, o seletor mostra só exercícios dos treinos daquele bloco.
+- **Alunos** (só coach): painel **Precisa de atenção** com quantos de
+  quantos treinos cada aluno fez na semana, incentivo/elogio/resposta de
+  um toque com texto editável, código de convite, avisos de bloco
+  vencendo com renovação, observações dos alunos, lista de alunos e ficha
+  de cada um (planos, evolução, PRs, comentários, ajustes). Se o aluno
+  não completa os treinos da semana, o coach é notificado pelo lembrete
+  diário; o aluno vê o incentivo no Início e responde com observação.
 - **Criação guiada**: primeiro o **tipo do treino** — **Força** (modelo
   pronto, copiar ou do zero → nome → exercícios (por busca, sem lista completa) → Sets/descanso →
   **Semanas** → esforço esperado → **Complementos** → revisar) ou **Só
@@ -429,7 +457,7 @@ com texto livre de spam: título e texto são montados no servidor.
   leitura de evolução/fadiga, progresso por exercício e histórico.
 - **PRs** (hub do Início e Perfil): maiores valores por exercício, automáticos, com busca e ordenação.
 - **Ajustes** (dentro de Perfil): sua conta (perfil, código do coach, sair), item discreto
-  **Perguntas frequentes** abrindo tela própria com busca e 16 perguntas
+  **Perguntas frequentes** abrindo tela própria com busca e 17 perguntas
   em linguagem simples (RPE, PR, blocos, coach, notificações, privacidade
   e contato do administrador), notificações, tema claro/escuro/sistema,
   bloco de treino, seção "Sua opinião" e restauração dos dados do aparelho.
@@ -511,6 +539,9 @@ supabase/
                         remoção guardada para o treino do coach não
                         voltar sozinho)
   migracao-progressao.sql  progressão por semana e bloco de 4 ou 8
+  migracao-planos.sql   planos/blocos do coach e do próprio aluno,
+                        treino individual fora da biblioteca e sessão
+                        ligada ao plano (idempotente, sem apagar dados)
                         semanas (treino, envio e sessão; antigo
                         continua em 8)
 ```

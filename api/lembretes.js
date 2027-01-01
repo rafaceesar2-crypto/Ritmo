@@ -49,6 +49,7 @@ export default async function handler(req, res) {
   if (error) return res.status(500).json({ error: error.message })
 
   let sent = 0
+  let planSent = 0
   for (const p of prefs ?? []) {
     let local
     try { local = localParts(p.timezone || 'America/Sao_Paulo') }
@@ -70,5 +71,71 @@ export default async function handler(req, res) {
       .update({ last_reminder_on: local.date }).eq('user_id', p.user_id)
     sent += n
   }
-  return res.status(200).json({ sent })
+
+  // Planos/blocos: fim do bloco avisa o aluno para olhar a evolução
+  // (e o coach, quando houver); semana fechada incompleta avisa o
+  // coach para incentivar. notification_state evita repetir o aviso.
+  // Se a migração de planos ainda não rodou, esta parte só não roda.
+  try {
+    const today = localParts('America/Sao_Paulo').date
+    const { data: plans } = await supabase.from('training_plans')
+      .select('id,coach_id,student_id,name,slots,block_start,block_end,block_weeks,status,origin,notification_state')
+      .eq('status', 'ativo')
+    for (const plan of plans ?? []) {
+      const state = plan.notification_state ?? {}
+      let changed = false
+      const slots = Array.isArray(plan.slots) ? plan.slots : []
+      const workoutIds = [...new Set(slots.map((slot) => slot.remoteWorkoutId).filter(Boolean))]
+      const { data: sessions } = await supabase.from('sessions')
+        .select('date,workout_id,plan_id')
+        .eq('user_id', plan.student_id)
+        .gte('date', plan.block_start).lte('date', plan.block_end)
+      const mine = (sessions ?? []).filter((session) =>
+        session.plan_id === plan.id || workoutIds.includes(session.workout_id))
+      const addDays = (iso, days) => {
+        const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + days)
+        return d.toISOString().slice(0, 10)
+      }
+      if (today > plan.block_end && !state.endStudent) {
+        planSent += await sendToUsers(supabase, [plan.student_id], {
+          title: 'Bloco concluído! 🎉',
+          body: `Veja como você evoluiu no bloco “${String(plan.name).slice(0, 60)}”.`,
+          url: '/?aba=evolucao', tag: `ritmo-bloco-${plan.id}`,
+        })
+        state.endStudent = today; changed = true
+        if (plan.coach_id && !state.endCoach) {
+          planSent += await sendToUsers(supabase, [plan.coach_id], {
+            title: 'Bloco terminado',
+            body: `O bloco “${String(plan.name).slice(0, 60)}” terminou e o aluno foi avisado para olhar a evolução.`,
+            url: '/?aba=alunos', tag: `ritmo-bloco-coach-${plan.id}`,
+          })
+          state.endCoach = today
+        }
+      }
+      if (plan.coach_id && slots.length) {
+        state.weekCoach = state.weekCoach ?? {}
+        for (let week = 1; week <= plan.block_weeks; week++) {
+          const weekStart = addDays(plan.block_start, (week - 1) * 7)
+          const weekEnd = addDays(weekStart, 6)
+          if (today <= weekEnd || state.weekCoach[String(week)]) continue
+          const done = mine.filter((session) =>
+            session.date >= weekStart && session.date <= weekEnd).length
+          if (done < slots.length) {
+            planSent += await sendToUsers(supabase, [plan.coach_id], {
+              title: 'Aluno precisa de incentivo',
+              body: `Na semana ${week} do bloco “${String(plan.name).slice(0, 50)}”, foram ${done} de ${slots.length} treinos. Que tal mandar um incentivo?`,
+              url: '/?aba=alunos', tag: `ritmo-semana-${plan.id}-${week}`,
+            })
+          }
+          state.weekCoach[String(week)] = today; changed = true
+        }
+      }
+      if (changed) {
+        await supabase.from('training_plans')
+          .update({ notification_state: state }).eq('id', plan.id)
+      }
+    }
+  } catch { /* planos ainda sem migração: lembrete comum segue normal */ }
+
+  return res.status(200).json({ sent, planSent })
 }

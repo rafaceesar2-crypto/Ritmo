@@ -61,12 +61,20 @@ const faqPtBr: PerguntaFaq[] = [
       + 'esforço feito e uma observação, se quiser.',
   },
   {
-    pergunta: 'Como funciona o bloco de 4 ou 8 semanas e a progressão?',
-    resposta: 'O bloco é o período do planejamento: 4 semanas é o padrão, e o coach '
-      + 'pode escolher 8. Na progressão, o coach ajusta semana a semana só o que muda: '
-      + 'Sets, Reps, orientação de carga e RPE. Semana sem ajuste repete a anterior. '
-      + 'Para o aluno, aparece só a prescrição da semana em que ele está, com o selo '
-      + '"Semana X de Y".',
+    pergunta: 'Como funciona o plano/bloco de 4 ou 8 semanas?',
+    resposta: 'O plano é o bloco inteiro: estrutura da semana (A B, A B C, '
+      + 'A B C D, A B A B ou personalizada), data de início e duração de 4 '
+      + 'semanas, ou 8 se o coach escolher. A semana vale para o plano inteiro. '
+      + 'Na progressão, ajusta-se semana a semana só o que muda: Sets, Reps, '
+      + 'orientação de carga e RPE. Semana sem ajuste repete a anterior. Ao fim '
+      + 'do bloco, o aluno é avisado para olhar a evolução.',
+  },
+  {
+    pergunta: 'Posso montar meu próprio plano sem coach?',
+    resposta: 'Pode. Em Início ou Treinos, toque em Montar meu plano, escolha '
+      + 'a estrutura da semana e monte cada treino tocando na posição A, B, C '
+      + 'ou D. Se você também tem coach, seu plano fica separado do plano dele: '
+      + 'um não apaga nem mistura com o outro.',
   },
   {
     pergunta: 'Como me vinculo ao meu coach pelo código?',
@@ -83,11 +91,12 @@ const faqPtBr: PerguntaFaq[] = [
       + 'ótimos motivos para observar.',
   },
   {
-    pergunta: 'Qual a diferença entre biblioteca e Meus treinos?',
-    resposta: 'A biblioteca é o acervo do coach, organizado em pastas e etiquetas '
-      + 'para achar qualquer treino rápido. Meus treinos é o seu planejamento pessoal: '
-      + 'os treinos escolhidos para agora, na sua ordem, em destaque na tela inicial. '
-      + 'Treino recebido do coach entra nos Meus treinos automaticamente.',
+    pergunta: 'Qual a diferença entre biblioteca, plano e Meus treinos?',
+    resposta: 'A biblioteca guarda só modelos reutilizáveis, em pastas e '
+      + 'etiquetas. Treino montado dentro de um plano nasce individual e não '
+      + 'entra na biblioteca, a menos que a opção de salvar para reutilizar '
+      + 'seja marcada. O plano é o bloco inteiro da semana. Meus treinos é a '
+      + 'seleção pessoal em destaque na tela inicial.',
   },
   {
     pergunta: 'Como ativo as notificações?',

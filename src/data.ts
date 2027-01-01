@@ -37,6 +37,28 @@ export interface Workout {
   blockWeeks?: BlockWeeks
   /** Progressão por semana dos exercícios de força. */
   progression?: Progression
+  /** false = treino individual de um plano, fora da biblioteca. */
+  inLibrary?: boolean
+  /** Plano/bloco ao qual este treino individual pertence. */
+  planId?: string; planSlot?: string
+  source?: 'biblioteca' | 'individual'
+}
+/** Uma posição da semana dentro do plano: A, B, C, D... Em A B A B,
+ *  duas posições apontam para o mesmo treino (mesmo workoutKey). */
+export interface PlanSlot {
+  id: string; label: string
+  workoutKey?: string; remoteWorkoutId?: string
+  source?: 'biblioteca' | 'individual'
+}
+/** Plano/bloco inteiro de um aluno (do coach) ou da própria pessoa. */
+export interface TrainingPlan {
+  id: string; remoteId?: string
+  ownerId?: string; coachId?: string; studentId?: string; studentName?: string
+  name: string; structure: string; slots: PlanSlot[]
+  blockStart: string; blockEnd: string; blockWeeks: BlockWeeks
+  status: 'rascunho' | 'ativo' | 'arquivado'
+  origin: 'coach' | 'proprio'
+  createdAt?: string; updatedAt?: string
 }
 /** Pasta da biblioteca de treinos do coach/admin. */
 export interface WorkoutFolder { id: string; name: string; remoteId?: string }
@@ -51,6 +73,7 @@ export interface Session {
   /** Semana do bloco em que a sessão foi feita (1..blockWeeks). */
   week: number; blockWeeks?: BlockWeeks
   effortDone: number; effortExpected: [number, number]; sets: SetLog[]; note?: string
+  planId?: string; planSlot?: string
 }
 export interface Feedback { id: string; date: string; stars: number; text: string }
 export interface PersonProfile {
@@ -80,6 +103,8 @@ export interface AppState {
   myPlan: string[]
   /** Treinos tirados dos Meus treinos: o do coach não volta sozinho. */
   myPlanOff: string[]
+  /** Planos/blocos: do coach para o aluno e plano próprio da pessoa. */
+  plans: TrainingPlan[]
 }
 export const emptyPerson = (): PersonProfile =>
   ({ name: '', birthDate: '', weightKg: null, heightCm: null, photo: '' })
@@ -304,7 +329,7 @@ export function initialState(): AppState {
     exercises: seedExercises(), workouts: [], folders: [], sessions: [], feedback: [], notes: [],
     theme: 'escuro', blockStart: new Date().toISOString().slice(0, 10), blockName: 'Meu bloco',
     blockWeeks: 4,
-    person: emptyPerson(), measurements: [], myPlan: [], myPlanOff: [],
+    person: emptyPerson(), measurements: [], myPlan: [], myPlanOff: [], plans: [],
   }
 }
 
@@ -356,3 +381,20 @@ export const M10_WORKOUTS: M10Seed[] = [
     kind: 'condicionamento', effort: 'moderado', items: [],
     accessories: '3 Sets: 10 pés na barra estritos, 10 descidas do banco, 10 extensões reversas no GHD, máximo de flexões. Descanso 60-90s no fim. Depois abdômen, 3x circuito sem descanso: 10 serras corporais, 10 lenhadores de cada lado, 20 abdominais em V, 20 torções russas.' } },
 ]
+
+
+/** Semana atual de um plano inteiro (não de cada treino separado). */
+export const planWeek = (plan: TrainingPlan): number =>
+  currentWeek(plan.blockStart, plan.blockWeeks)
+export const planEnded = (plan: TrainingPlan): boolean => {
+  const now = new Date()
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  return today > plan.blockEnd
+}
+/** Intervalo [início, fim] ISO de uma semana do plano. */
+export function planWeekRange(plan: TrainingPlan, week: number): [string, string] {
+  const start = new Date(plan.blockStart + 'T12:00:00')
+  start.setDate(start.getDate() + (week - 1) * 7)
+  const end = new Date(start); end.setDate(end.getDate() + 6)
+  return [start.toISOString().slice(0, 10), end.toISOString().slice(0, 10)]
+}

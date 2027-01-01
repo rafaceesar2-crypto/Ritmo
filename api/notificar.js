@@ -38,12 +38,16 @@ export default async function handler(req, res) {
     allowed = ids.filter((id) => id === me)
     payload = { title: 'Ritmo 🔔', body: 'Notificação de teste: está funcionando!',
       url: '/?aba=ajustes', tag: 'ritmo-teste' }
-  } else if (type === 'treino' || type === 'recado') {
+  } else if (type === 'treino' || type === 'plano' || type === 'recado') {
     if (myProfile?.role !== 'coach') return res.status(403).json({ error: 'so coach' })
     const { data: links } = await supabase.from('coach_students')
       .select('student_id').eq('coach_id', me).in('student_id', ids)
     allowed = (links ?? []).map((l) => l.student_id)
-    payload = type === 'treino'
+    payload = type === 'plano'
+      ? { title: 'Plano novo do seu coach 💪',
+          body: `${myName} montou${workoutName ? ` o bloco “${clip(workoutName, 60)}”` : ' um bloco novo'} para você.`,
+          url: '/?aba=inicio', tag: 'ritmo-plano' }
+      : type === 'treino'
       ? { title: 'Treino novo do seu coach 💪',
           body: `${myName} enviou${workoutName ? ` “${clip(workoutName, 60)}”` : ' um treino novo'} para você.`,
           url: '/?aba=treinos', tag: 'ritmo-treino' }

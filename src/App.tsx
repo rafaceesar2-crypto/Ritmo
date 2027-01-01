@@ -4,12 +4,12 @@ import {
   LoadGuide, M10_EXTRA_EXERCISES,
   M10_FOLDER, M10_WORKOUTS, MEASURE_FIELDS, Measurement, seedExercises,
   PersonProfile, Progression, Session, SetLog, TEMPLATES, WeekOverride,
-  Workout, WorkoutExercise,
+  TrainingPlan, PlanSlot, Workout, WorkoutExercise,
   WorkoutFolder, WorkoutKind,
   RPE_SHORTCUTS, ageFrom, baseRpe, bmiOf, blockEndDate, cleanProgression,
   currentWeek, daysToExpire, effectiveItem, emptyPerson,
   expectedEffort, fmtNum, hasProgression, initialState, loadGuideText,
-  progressionSummary,
+  planEnded, planWeek, planWeekRange, progressionSummary,
   parseHeightCm, parseNum, slug, suggestedLoad, workoutBlockWeeks,
 } from './data'
 import { useAppState } from './store'
@@ -28,12 +28,12 @@ import {
   fetchAdminOverview, fetchCoachAssignments, fetchCoachComments,
   fetchCoachWorkouts, fetchComments, fetchFolders, fetchMyCoach, fetchMySessions,
   fetchMyPlan, fetchOwnWorkouts, fetchProfileOrCreate, fetchReceivedWorkouts,
-  fetchStudentNotes,
+  archiveTrainingPlanRemote, fetchStudentNotes, fetchTrainingPlans,
   deleteMeasurementRemote, fetchMeasurements, fetchPersonOf,
   fetchStudentSessions, fetchStudentSessionsFull, fetchStudents, linkToCoach,
   markCommentsRead, onAuthChange, postComment, pushSessionRemote, renewAssignment,
   renameFolderRemote, saveMeasurementRemote, saveMyPlanRemote,
-  saveWorkoutRemote,
+  saveTrainingPlanRemote, saveWorkoutRemote,
   sendWorkoutToStudents, signIn, signOut, signUp, unlink,
   updatePersonProfile,
 } from './account'
@@ -83,6 +83,45 @@ const workoutExpected = (w: Workout, state: AppState) =>
 /** Selo "Semana X de Y" do treino de força. */
 const weekBadge = (w: Workout, state: AppState) =>
   `Semana ${workoutWeek(w, state)} de ${workoutBlockWeeks(w)}`
+/** Treino de uma posição do plano (A, B, C...), pelo id local ou do banco. */
+const planSlotWorkout = (state: AppState, slot: PlanSlot): Workout | undefined =>
+  state.workouts.find((w) =>
+    (slot.workoutKey && (w.id === slot.workoutKey || w.remoteId === slot.workoutKey)) ||
+    (slot.remoteWorkoutId && w.remoteId === slot.remoteWorkoutId))
+/** Sessões que pertencem ao plano: pelo vínculo direto ou pelo treino
+ *  da posição dentro das datas do bloco (registros antigos). */
+const planSessions = (state: AppState, plan: TrainingPlan): Session[] => {
+  const ids = new Set(plan.slots.flatMap((slot) => {
+    const w = planSlotWorkout(state, slot)
+    return [slot.workoutKey, slot.remoteWorkoutId, w?.id, w?.remoteId]
+      .filter((x): x is string => !!x)
+  }))
+  const names = new Set(plan.slots.map((slot) => planSlotWorkout(state, slot)?.name)
+    .filter((x): x is string => !!x))
+  return state.sessions.filter((session) =>
+    session.planId === plan.id || session.planId === plan.remoteId ||
+    (session.date >= plan.blockStart && session.date <= plan.blockEnd &&
+      (ids.has(session.workoutId) || names.has(session.workoutName))))
+}
+/** Quantos treinos da semana atual do plano já foram feitos. */
+const planWeekDone = (state: AppState, plan: TrainingPlan, week = planWeek(plan)): number => {
+  const [start, end] = planWeekRange(plan, week)
+  return planSessions(state, plan)
+    .filter((session) => session.date >= start && session.date <= end).length
+}
+const currentPlan = (plans: TrainingPlan[], origin: TrainingPlan['origin']) =>
+  plans.filter((plan) => plan.origin === origin && plan.status === 'ativo')
+    .sort((a, b) => b.blockEnd.localeCompare(a.blockEnd))[0]
+const cloneIndividual = (w: Workout, planWeeks: BlockWeeks): Workout => ({
+  ...w, id: uid(), remoteId: undefined, assignmentId: undefined,
+  origin: undefined, coachName: undefined, coachId: undefined,
+  blockStart: undefined, blockEnd: undefined, folderId: null, tags: [],
+  inLibrary: false, source: 'individual', blockWeeks: planWeeks,
+  items: w.items.map((item) => ({ ...item })),
+  progression: w.progression
+    ? JSON.parse(JSON.stringify(w.progression)) as Progression : undefined,
+  createdAt: new Date().toISOString(),
+})
 /** Chave de um treino no planejamento pessoal: o id do banco quando
  *  existe (igual em todos os aparelhos), senão o id deste aparelho. */
 const planKey = (w: Workout) => w.remoteId ?? w.id
@@ -318,6 +357,9 @@ export default function App() {
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Workout | null>(null)
   const [sending, setSending] = useState<Workout | null>(null)
+  const [planEditing, setPlanEditing] = useState<{
+    plan?: TrainingPlan; origin: TrainingPlan['origin']; student?: StudentInfo
+  } | null>(null)
   const [userId, setUserId] = useState<string | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
   const [authReady, setAuthReady] = useState(!supabaseEnabled)
@@ -524,6 +566,11 @@ export default function App() {
             workouts: mergeWorkouts(st.workouts.map(remap), workouts),
             exercises: ensureExercises(st.exercises, workouts) }))
           await applyPlan(workouts, [])
+          const remotePlans = await fetchTrainingPlans(userId).catch(() => null)
+          if (alive && remotePlans) setState((st) => ({ ...st,
+            plans: mergePlans(st.plans ?? [], remotePlans) }))
+          else if (alive && remotePlans === null && (stateRef.current.plans ?? []).length)
+            setToast('Planos/blocos ficaram neste aparelho: rode a migração supabase/migracao-planos.sql no Supabase para sincronizar.')
         } else {
           const [coach, received, own] = await Promise.all([
             fetchMyCoach(userId), fetchReceivedWorkouts(userId),
@@ -551,6 +598,11 @@ export default function App() {
             workouts: mergeWorkouts(st.workouts, workouts),
             exercises: ensureExercises(st.exercises, workouts) }))
           await applyPlan(workouts, received)
+          const remotePlans = await fetchTrainingPlans(userId).catch(() => null)
+          if (alive && remotePlans) setState((st) => ({ ...st,
+            plans: mergePlans(st.plans ?? [], remotePlans) }))
+          else if (alive && remotePlans === null && (stateRef.current.plans ?? []).length)
+            setToast('Planos/blocos ficaram neste aparelho: rode a migração supabase/migracao-planos.sql no Supabase para sincronizar.')
         }
         const remoteSessions = await fetchMySessions(userId).catch(() => [])
         if (alive && remoteSessions.length)
@@ -611,7 +663,12 @@ export default function App() {
     void syncMyPlan(plan, state.myPlanOff ?? [], state.workouts)
   }
 
-  function saveSession(s: Session) {
+  function saveSession(raw: Session) {
+    const s: Session = activeWorkout?.planId
+      ? { ...raw, planId: activeWorkout.planId, planSlot: activeWorkout.planSlot,
+          week: workoutWeek(activeWorkout, state),
+          blockWeeks: workoutBlockWeeks(activeWorkout) }
+      : raw
     const before = prMap(state)
     setState((st) => ({ ...st, sessions: [s, ...st.sessions] }))
     if (userId && profile)
@@ -800,10 +857,157 @@ export default function App() {
       : 'Os treinos da planilha M10 já estavam na sua biblioteca.')
   }
 
+
+  /** Salva um plano/bloco inteiro: treinos individuais fora da biblioteca,
+   *  cópias reutilizáveis só quando marcadas, envio ao aluno de uma vez. */
+  async function savePlan(planIn: TrainingPlan,
+    slotWorkouts: Record<string, Workout>, libraryCopies: Workout[],
+    newEx: Exercise[]) {
+    const plan: TrainingPlan = {
+      ...planIn, id: planIn.id || uid(),
+      blockEnd: blockEndDate(planIn.blockStart, planIn.blockWeeks),
+      ownerId: userId ?? planIn.ownerId,
+      coachId: planIn.origin === 'coach' ? (userId ?? planIn.coachId) : undefined,
+      studentId: planIn.origin === 'proprio'
+        ? (userId ?? planIn.studentId) : planIn.studentId,
+      updatedAt: new Date().toISOString(),
+      createdAt: planIn.createdAt ?? new Date().toISOString(),
+    }
+    const referenced = new Set(plan.slots.map((slot) => slot.workoutKey)
+      .filter((x): x is string => !!x))
+    const individual = Object.values(slotWorkouts)
+      .filter((w) => referenced.has(w.id)).map((w) => ({
+      ...w, inLibrary: false, source: 'individual' as const,
+      planId: plan.remoteId ?? plan.id, blockWeeks: plan.blockWeeks,
+      folderId: null, tags: [],
+    }))
+    const copies = libraryCopies.map((w) => ({
+      ...w, inLibrary: true, source: 'biblioteca' as const, planId: undefined,
+    }))
+    const all = [...individual, ...copies]
+    setState((st) => ({
+      ...st,
+      workouts: [...all, ...st.workouts.filter((w) =>
+        !all.some((x) => x.id === w.id))],
+      plans: [plan, ...(st.plans ?? []).filter((x) => x.id !== plan.id &&
+        (!plan.remoteId || x.remoteId !== plan.remoteId))],
+      exercises: [...st.exercises,
+        ...newEx.filter((e) => !st.exercises.some((x) => x.id === e.id))],
+    }))
+    setPlanEditing(null)
+    setTab(plan.origin === 'coach' ? 'alunos' : 'inicio')
+    if (!userId || !profile) {
+      setToast(plan.status === 'rascunho'
+        ? 'Rascunho do plano salvo neste aparelho.'
+        : 'Plano salvo neste aparelho.')
+      return
+    }
+    try {
+      const remoteByKey = new Map<string, string>()
+      for (const w of individual) {
+        const remoteId = await saveWorkoutRemote(userId, {
+          ...w, planId: plan.remoteId,
+        })
+        remoteByKey.set(w.id, remoteId)
+      }
+      for (const w of copies) {
+        const remoteId = await saveWorkoutRemote(userId, w)
+        remoteByKey.set(w.id, remoteId)
+      }
+      const slots = plan.slots.map((slot) => ({
+        ...slot,
+        remoteWorkoutId: slot.workoutKey
+          ? remoteByKey.get(slot.workoutKey) ?? slot.remoteWorkoutId
+          : slot.remoteWorkoutId,
+      }))
+      const remotePlanId = await saveTrainingPlanRemote(userId, { ...plan, slots })
+      setState((st) => ({
+        ...st,
+        workouts: st.workouts.map((w) => remoteByKey.has(w.id)
+          ? { ...w, remoteId: remoteByKey.get(w.id),
+              planId: w.inLibrary === false ? remotePlanId : w.planId }
+          : w),
+        plans: (st.plans ?? []).map((x) => x.id === plan.id
+          ? { ...x, remoteId: remotePlanId, slots } : x),
+      }))
+      if (plan.origin === 'coach' && plan.studentId && plan.status === 'ativo')
+        void notify('plano', [plan.studentId], { workoutName: plan.name })
+      setToast(plan.status === 'rascunho'
+        ? 'Rascunho do plano salvo.'
+        : plan.origin === 'coach'
+          ? `Plano enviado para ${plan.studentName ?? 'o aluno'}! 📩`
+          : 'Seu plano está ativo. Bora treinar!')
+      if (plan.origin === 'coach')
+        void fetchCoachAssignments(userId, students)
+          .then(setCoachAssignments).catch(() => {})
+    } catch (e) {
+      setToast(e instanceof Error ? e.message
+        : 'Plano salvo neste aparelho; não consegui sincronizar com a conta.')
+    }
+  }
+
+  async function archivePlan(plan: TrainingPlan) {
+    setState((st) => ({ ...st, plans: (st.plans ?? []).map((x) =>
+      x.id === plan.id ? { ...x, status: 'arquivado' as const } : x) }))
+    if (userId && profile) {
+      try { await archiveTrainingPlanRemote(userId, plan) }
+      catch (e) {
+        setToast(e instanceof Error ? e.message
+          : 'Plano arquivado aqui; não consegui sincronizar.')
+        return
+      }
+    }
+    setToast('Plano arquivado. Os treinos e registros continuam guardados.')
+  }
+
+  /** Duplica o bloco para o próximo período, como rascunho editável. */
+  function duplicatePlan(plan: TrainingPlan) {
+    const today = todayIso()
+    const start = plan.blockEnd >= today
+      ? (() => { const d = new Date(plan.blockEnd + 'T12:00:00')
+          d.setDate(d.getDate() + 1); return d.toISOString().slice(0, 10) })()
+      : today
+    const workoutCopies = new Map<string, Workout>()
+    const slots = plan.slots.map((slot) => {
+      if (!slot.workoutKey) return { ...slot, id: uid() }
+      if (!workoutCopies.has(slot.workoutKey)) {
+        const original = planSlotWorkout(state, slot)
+        if (original) workoutCopies.set(slot.workoutKey,
+          cloneIndividual(original, plan.blockWeeks))
+      }
+      const copy = workoutCopies.get(slot.workoutKey)
+      return { ...slot, id: uid(), workoutKey: copy?.id,
+        remoteWorkoutId: undefined }
+    })
+    const copies = [...workoutCopies.values()]
+    const next: TrainingPlan = {
+      ...plan, id: uid(), remoteId: undefined, slots,
+      blockStart: start, blockEnd: blockEndDate(start, plan.blockWeeks),
+      status: 'rascunho', createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }
+    setState((st) => ({ ...st,
+      workouts: [...copies, ...st.workouts],
+      plans: [next, ...(st.plans ?? [])] }))
+    setPlanEditing({ plan: next, origin: next.origin,
+      student: students.find((x) => x.id === next.studentId) })
+    setToast('Próximo bloco duplicado como rascunho. Ajuste e envie quando quiser.')
+  }
+
+  /** Começa um treino já com o contexto do plano inteiro. */
+  function startPlanWorkout(plan: TrainingPlan, slot: PlanSlot) {
+    const w = planSlotWorkout(state, slot)
+    if (!w) return
+    setActiveWorkout({ ...w,
+      planId: plan.remoteId ?? plan.id, planSlot: slot.label,
+      blockStart: plan.blockStart, blockEnd: plan.blockEnd,
+      blockWeeks: plan.blockWeeks })
+  }
+
   async function handleSignOut() {
     if (userId) await removePushFromAccount(userId)
     await signOut().catch(() => {})
-    setUserId(null); setProfile(null); setStudents([]); setMyCoach(null); setTab('inicio')
+    setUserId(null); setProfile(null); setStudents([]); setMyCoach(null); setPlanEditing(null); setTab('inicio')
     setDemo(false); localStorage.removeItem('ritmo-demo')
     setAuthMode('entrar'); setShowAuth(true)
     // Biblioteca da conta (pastas e treinos sincronizados, incluindo os
@@ -811,7 +1015,7 @@ export default function App() {
     setState((st) => ({ ...st,
       workouts: st.workouts.filter((w) => w.origin !== 'coach' && !w.remoteId),
       folders: [], person: emptyPerson(), measurements: [],
-      myPlan: [], myPlanOff: [] }))
+      myPlan: [], myPlanOff: [], plans: [] }))
     setToast('Você saiu da conta.')
   }
 
@@ -878,12 +1082,17 @@ export default function App() {
       <header className="top">
         <div className="logo"><img className="logo-img" src="/icons/icon-192.png" alt="" /> Ritmo</div>
         <div className="muted small">
-          {profile ? <>{profile.name} · <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}{profile.isAdmin ? ' · Administração' : ''}</b> · </> : null}
-          <span className="badge week-badge">Semana {week} de {state.blockWeeks ?? 8}</span>
+          {profile ? <>{profile.name} · <b>{profile.role === 'coach' ? 'Coach' : 'Aluno'}{profile.isAdmin ? ' · Administração' : ''}</b></> : null}
         </div>
       </header>
       <main>
-        {activeWorkout
+        {planEditing
+          ? <PlanEditor state={state} initial={planEditing.plan}
+              origin={planEditing.origin} student={planEditing.student}
+              students={students} canLibrary={canLibrary}
+              onCancel={() => setPlanEditing(null)}
+              onSave={savePlan} />
+          : activeWorkout
           ? <SessionScreen workout={activeWorkout} state={state}
               week={workoutWeek(activeWorkout, state)}
               onCancel={() => setActiveWorkout(null)} onSave={saveSession}
@@ -913,6 +1122,11 @@ export default function App() {
                 togglePlan={toggleMyPlan} movePlan={moveMyPlan}
                 profile={profile} myCoach={myCoach} toast={setToast}
                 coachComments={coachComments}
+                startPlan={startPlanWorkout}
+                createOwnPlan={() => setPlanEditing({ origin: 'proprio' })}
+                editPlan={(plan) => setPlanEditing({ plan, origin: plan.origin })}
+                duplicatePlan={duplicatePlan} archivePlan={(plan) => void archivePlan(plan)}
+                onNote={(text) => void addNote(text)}
                 expiringCount={coachAssignments.filter((a) => daysToExpire(a.blockEnd) <= 7).length}
                 markRead={async () => {
                   const ids = coachComments.filter((c) => !c.readAt).map((c) => c.id)
@@ -962,6 +1176,9 @@ export default function App() {
                 renameFolder={(f, name) => void renameFolder(f, name)}
                 deleteFolder={(f) => void deleteFolder(f)}
                 seedM10={profile?.isAdmin ? () => void seedM10() : undefined}
+                createOwnPlan={() => setPlanEditing({ origin: 'proprio' })}
+                editPlan={(plan) => setPlanEditing({ plan, origin: plan.origin })}
+                startPlan={startPlanWorkout}
                 goExercises={() => setTab('exercicios')} />}
               {tab === 'exercicios' && <Exercises state={state} back={() => setTab('treinos')}
                 add={(e) => setState((st) => ({ ...st, exercises: [...st.exercises, e] }))} />}
@@ -971,7 +1188,13 @@ export default function App() {
                 students={students} setStudents={setStudents} toast={setToast}
                 create={() => setCreating(true)} go={setTab} state={state}
                 edit={setEditing} send={setSending}
-                assignments={coachAssignments} setAssignments={setCoachAssignments} />}
+                assignments={coachAssignments} setAssignments={setCoachAssignments}
+                plans={state.plans ?? []}
+                createPlan={(student) => setPlanEditing({ origin: 'coach', student })}
+                editPlan={(plan) => setPlanEditing({ plan, origin: plan.origin,
+                  student: students.find((x) => x.id === plan.studentId) })}
+                duplicatePlan={duplicatePlan}
+                archivePlan={(plan) => void archivePlan(plan)} />}
               {tab === 'admin' && profile?.isAdmin && userId &&
                 <Admin myId={userId} toast={setToast} seedM10={() => void seedM10()}
                   back={() => setTab('perfil')} />}
@@ -1015,8 +1238,8 @@ export default function App() {
       </div>}
       <nav className="bottom">
         {tabs.map((t) => (
-          <button key={t.id} className={(TAB_PARENT[tab] ?? tab) === t.id && !activeWorkout && !creating && !editing && !sending ? 'on' : ''}
-            onClick={() => { setTab(t.id); setActiveWorkout(null); setCreating(false); setEditing(null); setSending(null); setNewPrs(null) }}>
+          <button key={t.id} className={(TAB_PARENT[tab] ?? tab) === t.id && !activeWorkout && !creating && !editing && !sending && !planEditing ? 'on' : ''}
+            onClick={() => { setTab(t.id); setActiveWorkout(null); setCreating(false); setEditing(null); setSending(null); setPlanEditing(null); setNewPrs(null) }}>
             <span className="ic">{t.icon}</span>{t.label}<span className="cadence-dot" aria-hidden="true" />
           </button>
         ))}
@@ -1038,6 +1261,7 @@ function Admin({ myId, toast, seedM10, back }: { myId: string; toast: (t: string
   const [error, setError] = useState('')
   const [confirm, setConfirm] = useState<{ user: AdminUser; action: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [draftIds] = useState<Record<string, string>>({})
   const load = async () => {
     try { setData(await fetchAdminOverview()); setError('') }
     catch (e) { setError(e instanceof Error ? e.message : 'Não consegui carregar.') }
@@ -1159,6 +1383,11 @@ function Admin({ myId, toast, seedM10, back }: { myId: string; toast: (t: string
 }
 
 /* ---------------- Contas: mesclar dados do banco com os do aparelho ---------------- */
+function mergePlans(local: TrainingPlan[], remote: TrainingPlan[]): TrainingPlan[] {
+  const remoteIds = new Set(remote.map((plan) => plan.remoteId))
+  return [...remote, ...local.filter((plan) =>
+    !plan.remoteId || !remoteIds.has(plan.remoteId))]
+}
 function mergeWorkouts(local: Workout[], remote: Workout[]): Workout[] {
   const remoteIds = new Set(remote.map((w) => w.remoteId))
   return [...remote, ...local.filter((w) => !w.remoteId || !remoteIds.has(w.remoteId))]
@@ -1197,7 +1426,8 @@ function LoginScreen({ toast, demo, initialMode, onDone }: {
   const [mode, setMode] = useState<'entrar' | 'criar'>(initialMode)
   const [name, setName] = useState(''); const [email, setEmail] = useState('')
   const [password, setPassword] = useState(''); const [role, setRole] = useState<Role>('aluno')
-  const [busy, setBusy] = useState(false); const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [draftIds] = useState<Record<string, string>>({}); const [error, setError] = useState('')
 
   async function submit() {
     setBusy(true); setError('')
@@ -1268,7 +1498,8 @@ function SendWorkout({ workout, coachId, students, refreshStudents, onDone, onCa
 }) {
   const [chosen, setChosen] = useState<string[]>([])
   const [blockStart, setBlockStart] = useState(todayIso())
-  const [busy, setBusy] = useState(false); const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [draftIds] = useState<Record<string, string>>({}); const [error, setError] = useState('')
   useEffect(() => { void refreshStudents().catch(() => {}) }, [])
   const toggle = (id: string) =>
     setChosen((c) => c.includes(id) ? c.filter((x) => x !== id) : [...c, id])
@@ -1328,18 +1559,415 @@ function SendWorkout({ workout, coachId, students, refreshStudents, onDone, onCa
   )
 }
 
+/* ---------------- Plano/bloco inteiro ---------------- */
+const PLAN_STRUCTURES = ['A B', 'A B C', 'A B C D', 'A B A B'] as const
+const nextSlotLabel = (slots: PlanSlot[]) => {
+  const used = new Set(slots.map((slot) => slot.label))
+  for (let i = 0; i < 26; i++) {
+    const label = String.fromCharCode(65 + i)
+    if (!used.has(label)) return label
+  }
+  return `T${slots.length + 1}`
+}
+
+function PlanCard({ plan, state, title, startSlot, edit, duplicate, archive,
+  goEvolution, compact }: {
+  plan: TrainingPlan; state: AppState; title?: string
+  startSlot?: (plan: TrainingPlan, slot: PlanSlot) => void
+  edit?: (plan: TrainingPlan) => void
+  duplicate?: (plan: TrainingPlan) => void
+  archive?: (plan: TrainingPlan) => void
+  goEvolution?: () => void; compact?: boolean
+}) {
+  const week = planWeek(plan)
+  const done = planWeekDone(state, plan, week)
+  const ended = planEnded(plan) && plan.status === 'ativo'
+  const counts = new Map<string, number>()
+  const [weekStart, weekEnd] = planWeekRange(plan, week)
+  for (const session of planSessions(state, plan)) {
+    if (session.date < weekStart || session.date > weekEnd) continue
+    const slot = plan.slots.find((x) => {
+      const w = planSlotWorkout(state, x)
+      return session.planSlot === x.label || session.workoutId === w?.id ||
+        session.workoutId === w?.remoteId || session.workoutName === w?.name
+    })
+    const key = slot?.workoutKey ?? slot?.remoteWorkoutId ?? session.workoutName
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const occurrence = new Map<string, number>()
+  const slotDone = plan.slots.map((slot) => {
+    const key = slot.workoutKey ?? slot.remoteWorkoutId ?? slot.id
+    const n = (occurrence.get(key) ?? 0) + 1
+    occurrence.set(key, n)
+    return (counts.get(key) ?? 0) >= n
+  })
+  const nextIndex = slotDone.findIndex((x) => !x)
+  return (
+    <div className={`card plan-block-card${ended ? ' alert' : ''}`}>
+      <div className="row between gap wrap">
+        <div>
+          <span className="plan-origin">{title ??
+            (plan.origin === 'coach' ? 'Plano do coach' : 'Meu plano')}</span>
+          <h2>{plan.name}</h2>
+          <p className="muted small">
+            {plan.structure} · {fmtDate(plan.blockStart)} a {fmtDate(plan.blockEnd)}
+            {plan.status === 'rascunho' ? ' · rascunho' : ''}
+            {plan.status === 'arquivado' ? ' · arquivado' : ''}
+          </p>
+        </div>
+        <span className="badge week-badge">
+          {ended ? 'Bloco concluído' : `Semana ${week} de ${plan.blockWeeks}`}
+        </span>
+      </div>
+      <CadenceStaff weeks={plan.blockWeeks} week={week} />
+      <CadenceProgress done={Math.min(done, plan.slots.length)}
+        total={Math.max(1, plan.slots.length)}
+        label={`${Math.min(done, plan.slots.length)} de ${plan.slots.length} treinos nesta semana`} />
+      <div className="plan-slots">
+        {plan.slots.map((slot, i) => {
+          const w = planSlotWorkout(state, slot)
+          const isNext = i === nextIndex && !ended && plan.status === 'ativo'
+          return (
+            <div className={`plan-slot${slotDone[i] ? ' done' : ''}${isNext ? ' next' : ''}`}
+              key={slot.id}>
+              <span className="plan-slot-label">{slot.label}</span>
+              <span className="plan-slot-main">
+                <b>{w?.name ?? 'Treino a montar'}</b>
+                <span className="muted small">
+                  {slotDone[i] ? 'Feito nesta semana ✓'
+                    : isNext ? 'Próximo treino'
+                    : w ? `${isCond(w) ? 'Só condicionamento' : `${w.items.length} exercícios`} · ${EFFORTS[w.effort].label}`
+                    : 'Toque em editar para montar'}
+                  {slot.source ? ` · ${slot.source === 'biblioteca' ? 'cópia da biblioteca' : 'individual'}` : ''}
+                </span>
+              </span>
+              {startSlot && w && plan.status === 'ativo' && !ended &&
+                <button className={isNext ? 'primary' : 'ghost'}
+                  onClick={() => startSlot(plan, slot)}>
+                  {slotDone[i] ? 'Refazer' : 'Começar'}</button>}
+            </div>
+          )
+        })}
+      </div>
+      {ended && <div className="plan-end">
+        <b>Bloco concluído! Veja como você evoluiu.</b>
+        <p className="muted small">O prazo deste bloco terminou. A Evolução
+          mostra só os exercícios dos treinos dele.</p>
+        {goEvolution && <button className="primary big" onClick={goEvolution}>
+          Ver minha evolução</button>}
+      </div>}
+      {!compact && (edit || duplicate || archive) &&
+        <div className="row gap wrap">
+          {edit && <button className="ghost grow" onClick={() => edit(plan)}>
+            Editar plano</button>}
+          {duplicate && <button className="ghost grow" onClick={() => duplicate(plan)}>
+            Duplicar próximo bloco</button>}
+          {archive && plan.status !== 'arquivado' &&
+            <button className="ghost" onClick={() => {
+              if (confirm(`Arquivar o plano “${plan.name}”? Treinos e registros continuam guardados.`))
+                archive(plan)
+            }}>Arquivar</button>}
+        </div>}
+    </div>
+  )
+}
+
+function PlanEditor({ state, initial, origin, student, students, canLibrary,
+  onCancel, onSave }: {
+  state: AppState; initial?: TrainingPlan; origin: TrainingPlan['origin']
+  student?: StudentInfo; students: StudentInfo[]; canLibrary: boolean
+  onCancel: () => void
+  onSave: (plan: TrainingPlan, slotWorkouts: Record<string, Workout>,
+    libraryCopies: Workout[], newEx: Exercise[]) => Promise<void>
+}) {
+  const [studentId, setStudentId] = useState(initial?.studentId ?? student?.id ?? '')
+  const chosenStudent = students.find((x) => x.id === studentId) ?? student
+  const [name, setName] = useState(initial?.name ??
+    (origin === 'coach' ? 'Bloco de força' : 'Meu bloco'))
+  const [blockStart, setBlockStart] = useState(initial?.blockStart ?? todayIso())
+  const [blockWeeks, setBlockWeeks] = useState<BlockWeeks>(initial?.blockWeeks ?? 4)
+  const [structure, setStructure] = useState(initial?.structure ?? 'A B C D')
+  const [slots, setSlots] = useState<PlanSlot[]>(() =>
+    initial?.slots?.length ? initial.slots.map((slot) => ({ ...slot }))
+      : ['A', 'B', 'C', 'D'].map((label) => ({ id: uid(), label })))
+  const [slotWorkouts, setSlotWorkouts] = useState<Record<string, Workout>>(() => {
+    const out: Record<string, Workout> = {}
+    for (const slot of initial?.slots ?? []) {
+      const w = planSlotWorkout(state, slot)
+      if (w && slot.workoutKey) out[slot.workoutKey] = {
+        ...w, id: slot.workoutKey, inLibrary: false,
+        source: 'individual', blockWeeks: initial?.blockWeeks ?? 4,
+        items: w.items.map((item) => ({ ...item })),
+      }
+    }
+    return out
+  })
+  const [libraryCopies, setLibraryCopies] = useState<Workout[]>([])
+  const [newExercises, setNewExercises] = useState<Exercise[]>([])
+  const [editingSlot, setEditingSlot] = useState<number | null>(null)
+  const [saveLibrary, setSaveLibrary] = useState(false)
+  const [libraryPick, setLibraryPick] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [draftIds] = useState<Record<string, string>>({})
+  const libraryWorkouts = state.workouts.filter((w) =>
+    w.inLibrary !== false && w.origin !== 'coach')
+  const allFilled = slots.length > 0 && slots.every((slot) =>
+    slot.workoutKey && slotWorkouts[slot.workoutKey])
+
+  const applyStructure = (next: string) => {
+    setStructure(next)
+    if (next === 'Personalizado') return
+    const labels = next.split(' ')
+    const byLabel = new Map<string, PlanSlot>()
+    for (const slot of slots)
+      if (!byLabel.has(slot.label)) byLabel.set(slot.label, slot)
+    setSlots(labels.map((label) => {
+      const old = byLabel.get(label)
+      return old ? { ...old, id: uid() } : { id: uid(), label }
+    }))
+  }
+  const moveSlot = (index: number, dir: -1 | 1) => {
+    const next = [...slots]; const j = index + dir
+    if (j < 0 || j >= next.length) return
+    ;[next[index], next[j]] = [next[j], next[index]]
+    setSlots(next); setStructure('Personalizado')
+  }
+  const separateSlot = (index: number) => {
+    const slot = slots[index]
+    const w = slot.workoutKey ? slotWorkouts[slot.workoutKey] : undefined
+    if (!w) return
+    const copy = cloneIndividual(w, blockWeeks)
+    setSlotWorkouts({ ...slotWorkouts, [copy.id]: copy })
+    setSlots(slots.map((x, i) => i === index
+      ? { ...x, workoutKey: copy.id, remoteWorkoutId: undefined } : x))
+    setStructure('Personalizado')
+  }
+
+  if (editingSlot !== null) {
+    const slot = slots[editingSlot]
+    const current = slot.workoutKey ? slotWorkouts[slot.workoutKey] : undefined
+    if (!current && !draftIds[slot.id]) draftIds[slot.id] = uid()
+    const initialWorkout: Workout = current ?? {
+      id: draftIds[slot.id], name: `Treino ${slot.label}`, effort: 'moderado',
+      kind: 'forca', items: [], blockWeeks, inLibrary: false,
+      source: 'individual',
+    }
+    return (
+      <section>
+        <div className="card plan-editor-tools">
+          <b>Treino {slot.label} do plano</b>
+          <p className="muted small">Monte direto aqui. Este treino nasce
+            individual e não entra na biblioteca.</p>
+          {libraryWorkouts.length > 0 && <div className="row gap wrap">
+            <select className="grow" value={libraryPick}
+              onChange={(e) => setLibraryPick(e.target.value)}
+              aria-label="Puxar modelo da biblioteca">
+              <option value="">Puxar modelo da biblioteca…</option>
+              {libraryWorkouts.map((w) =>
+                <option key={w.id} value={w.id}>{w.name}</option>)}
+            </select>
+            <button className="ghost" disabled={!libraryPick} onClick={() => {
+              const source = libraryWorkouts.find((w) => w.id === libraryPick)
+              if (!source) return
+              const copy = cloneIndividual(source, blockWeeks)
+              copy.source = 'biblioteca'
+              setSlotWorkouts({ ...slotWorkouts, [copy.id]: copy })
+              setSlots(slots.map((x, i) => i === editingSlot
+                ? { ...x, workoutKey: copy.id, remoteWorkoutId: undefined,
+                    source: 'biblioteca' }
+                : x.label === slot.label && x.workoutKey === slot.workoutKey
+                  ? { ...x, workoutKey: copy.id, remoteWorkoutId: undefined,
+                      source: 'biblioteca' } : x))
+              setLibraryPick('')
+            }}>Usar cópia</button>
+          </div>}
+          <label className="check-line">
+            <input type="checkbox" checked={saveLibrary}
+              onChange={(e) => setSaveLibrary(e.target.checked)} />
+            <span><b>Salvar também na biblioteca para reutilizar</b>
+              <span className="muted small">Desligado: fica só neste plano.
+                Ligado: salva uma cópia reutilizável, sem mexer no individual.</span></span>
+          </label>
+        </div>
+        <CreateWorkout
+          key={`${slot.id}-${initialWorkout.id}-${initialWorkout.name}`}
+          state={{ ...state, exercises: [...state.exercises, ...newExercises] }}
+          initial={initialWorkout} canLibrary={canLibrary}
+          fixedBlockWeeks={blockWeeks}
+          planLabel={`Treino ${slot.label}`}
+          saveLabel="Salvar no plano"
+          onCancel={() => { setEditingSlot(null); setSaveLibrary(false) }}
+          onSave={(w, ex) => {
+            const key = slot.workoutKey ?? initialWorkout.id
+            const individual: Workout = {
+              ...w, id: key, remoteId: current?.remoteId,
+              name: w.name.trim() || `Treino ${slot.label}`,
+              inLibrary: false, source: slot.source ?? 'individual',
+              blockWeeks, folderId: null, tags: [],
+            }
+            setSlotWorkouts({ ...slotWorkouts, [key]: individual })
+            setSlots(slots.map((x) =>
+              x.label === slot.label && x.workoutKey === slot.workoutKey
+                ? { ...x, workoutKey: key, source: individual.source }
+                : x.id === slot.id ? { ...x, workoutKey: key } : x))
+            if (saveLibrary) {
+              const copy: Workout = {
+                ...individual, id: uid(), remoteId: undefined,
+                inLibrary: true, source: 'biblioteca', planId: undefined,
+                createdAt: new Date().toISOString(),
+              }
+              setLibraryCopies([...libraryCopies, copy])
+            }
+            setNewExercises([...newExercises,
+              ...ex.filter((e) => !newExercises.some((x) => x.id === e.id))])
+            setSaveLibrary(false); setEditingSlot(null)
+          }} />
+      </section>
+    )
+  }
+
+  const save = async (status: TrainingPlan['status']) => {
+    if (origin === 'coach' && !studentId) return
+    setBusy(true)
+    const plan: TrainingPlan = {
+      id: initial?.id ?? uid(), remoteId: initial?.remoteId,
+      ownerId: initial?.ownerId, coachId: initial?.coachId,
+      studentId: origin === 'coach' ? studentId : initial?.studentId,
+      studentName: chosenStudent?.name ?? initial?.studentName,
+      name: name.trim() || 'Bloco de treino', structure, slots,
+      blockStart, blockEnd: blockEndDate(blockStart, blockWeeks),
+      blockWeeks, status, origin,
+      createdAt: initial?.createdAt, updatedAt: new Date().toISOString(),
+    }
+    await onSave(plan, slotWorkouts, libraryCopies, newExercises)
+    setBusy(false)
+  }
+
+  return (
+    <section>
+      <div className="row between gap">
+        <h1>{initial ? 'Editar plano' : origin === 'coach' ? 'Novo plano' : 'Meu plano'}</h1>
+        <button className="ghost" onClick={onCancel}>Cancelar</button>
+      </div>
+      <p className="muted">{origin === 'coach'
+        ? 'Monte o bloco inteiro do aluno. Toque numa posição para montar o treino direto, sem passar pela biblioteca.'
+        : 'Monte seu bloco inteiro. Toque numa posição para montar o treino direto. Ele fica separado de qualquer plano do coach.'}</p>
+      <div className="card">
+        {origin === 'coach' && <label className="field">Aluno
+          <select value={studentId} onChange={(e) => setStudentId(e.target.value)}>
+            <option value="">Escolha o aluno…</option>
+            {students.map((st) =>
+              <option key={st.id} value={st.id}>{st.name}</option>)}
+          </select></label>}
+        <label className="field">Nome do bloco
+          <input value={name} onChange={(e) => setName(e.target.value)}
+            placeholder="Ex.: Bloco de força" /></label>
+        <div className="grid2">
+          <label className="field">Início
+            <input type="date" value={blockStart}
+              onChange={(e) => setBlockStart(e.target.value)} /></label>
+          <div>
+            <p className="muted small" style={{ margin: '0 0 6px' }}>Duração</p>
+            <div className="chips">
+              {([4, 8] as BlockWeeks[]).map((n) => (
+                <button key={n} className={blockWeeks === n ? 'chip on' : 'chip'}
+                  onClick={() => setBlockWeeks(n)}>{n} semanas</button>))}
+            </div>
+          </div>
+        </div>
+        <p className="muted small">Vai de {fmtDate(blockStart)} até{' '}
+          {fmtDate(blockEndDate(blockStart, blockWeeks))}. A semana vale
+          para o plano inteiro.</p>
+      </div>
+      <div className="card">
+        <h2>Estrutura da semana</h2>
+        <div className="chips">
+          {[...PLAN_STRUCTURES, 'Personalizado'].map((option) => (
+            <button key={option}
+              className={structure === option ? 'chip on' : 'chip'}
+              onClick={() => applyStructure(option)}>{option}</button>))}
+        </div>
+        <p className="muted small">A B A B são dois treinos repetidos na
+          semana. Editar uma ocorrência reflete na outra.</p>
+        <div className="plan-editor-slots">
+          {slots.map((slot, i) => {
+            const w = slot.workoutKey ? slotWorkouts[slot.workoutKey] : undefined
+            const repeated = slots.filter((x) => x.label === slot.label).length > 1
+            return (
+              <div className="plan-editor-slot" key={slot.id}>
+                <button className="plan-editor-main"
+                  onClick={() => setEditingSlot(i)}>
+                  <span className="plan-slot-label">{slot.label}</span>
+                  <span className="plan-slot-main">
+                    <b>{w?.name ?? `Montar Treino ${slot.label}`}</b>
+                    <span className="muted small">{w
+                      ? `${isCond(w) ? 'Só condicionamento' : `${w.items.length} exercícios`} · ${slot.source === 'biblioteca' ? 'cópia da biblioteca' : 'individual'}`
+                      : 'Toque para montar direto'}</span>
+                  </span>
+                  <span aria-hidden="true">›</span>
+                </button>
+                <div className="plan-editor-actions">
+                  <button disabled={i === 0} onClick={() => moveSlot(i, -1)}
+                    aria-label={`Subir Treino ${slot.label}`}>↑</button>
+                  <button disabled={i === slots.length - 1}
+                    onClick={() => moveSlot(i, 1)}
+                    aria-label={`Descer Treino ${slot.label}`}>↓</button>
+                  <button onClick={() => {
+                    setSlots([...slots.slice(0, i + 1),
+                      { ...slot, id: uid() }, ...slots.slice(i + 1)])
+                    setStructure('Personalizado')
+                  }}>Repetir</button>
+                  {repeated && w && <button onClick={() => separateSlot(i)}>
+                    Separar</button>}
+                  <button disabled={slots.length <= 1} onClick={() => {
+                    setSlots(slots.filter((_, j) => j !== i))
+                    setStructure('Personalizado')
+                  }}>Tirar</button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+        <button className="ghost big" onClick={() => {
+          setSlots([...slots, { id: uid(), label: nextSlotLabel(slots) }])
+          setStructure('Personalizado')
+        }}>+ Adicionar dia</button>
+      </div>
+      {!allFilled && <p className="muted small">Monte todos os treinos para
+        {origin === 'coach' ? ' enviar' : ' ativar'} o plano. Você pode
+        salvar como rascunho e terminar depois.</p>}
+      <button className="primary big" disabled={busy || !allFilled ||
+        (origin === 'coach' && !studentId)}
+        onClick={() => void save('ativo')}>
+        {busy ? 'Salvando…' : origin === 'coach'
+          ? `Enviar plano${chosenStudent ? ` para ${chosenStudent.name}` : ''}`
+          : 'Ativar meu plano'}</button>
+      <button className="ghost big" disabled={busy ||
+        (origin === 'coach' && !studentId)}
+        onClick={() => void save('rascunho')}>Salvar rascunho</button>
+    </section>
+  )
+}
+
 /* ---------------- Coach: meus alunos ---------------- */
-function Students({ profile, coachId, students, setStudents, toast, create, go, state, edit, send, assignments, setAssignments }: {
+function Students({ profile, coachId, students, setStudents, toast, create, go, state, edit, send, assignments, setAssignments, plans, createPlan, editPlan, duplicatePlan, archivePlan }: {
   profile: Profile; coachId: string; students: StudentInfo[]
   setStudents: (s: StudentInfo[]) => void; toast: (s: string) => void
   create: () => void; go: (t: Tab) => void; state: AppState
   edit: (w: Workout) => void; send: (w: Workout) => void
   assignments: AssignmentInfo[]; setAssignments: (a: AssignmentInfo[]) => void
+  plans: TrainingPlan[]
+  createPlan: (student?: StudentInfo) => void
+  editPlan: (plan: TrainingPlan) => void
+  duplicatePlan: (plan: TrainingPlan) => void
+  archivePlan: (plan: TrainingPlan) => void
 }) {
   const [sessions, setSessions] = useState<StudentSession[]>([])
   const [notes, setNotes] = useState<CommentMsg[]>([])
   const [loading, setLoading] = useState(true)
   const [openStudent, setOpenStudent] = useState<StudentInfo | null>(null)
+  const [incentive, setIncentive] = useState<{ student: StudentInfo; text: string } | null>(null)
+  const [sendingIncentive, setSendingIncentive] = useState(false)
   useEffect(() => {
     let alive = true
     void (async () => {
@@ -1374,6 +2002,9 @@ function Students({ profile, coachId, students, setStudents, toast, create, go, 
   if (openStudent)
     return <StudentDetail student={openStudent} coachId={coachId} state={state}
       assignments={assignments.filter((a) => a.studentId === openStudent.id)}
+      plans={plans.filter((plan) => plan.studentId === openStudent.id)}
+      createPlan={() => createPlan(openStudent)} editPlan={editPlan}
+      duplicatePlan={duplicatePlan} archivePlan={archivePlan}
       renew={renew} edit={edit} send={send} toast={toast}
       back={() => setOpenStudent(null)}
       unlinkStudent={async () => {
@@ -1381,6 +2012,40 @@ function Students({ profile, coachId, students, setStudents, toast, create, go, 
         setStudents(students.filter((x) => x.id !== openStudent.id))
         setOpenStudent(null); toast('Aluno desvinculado.')
       }} />
+
+  const attention = students.map((student) => {
+    const plan = plans.filter((x) => x.origin === 'coach' &&
+      x.studentId === student.id && x.status === 'ativo')
+      .sort((a, b) => b.blockEnd.localeCompare(a.blockEnd))[0]
+    if (!plan) return { student, plan: undefined, done: 0, total: 0,
+      week: 0, needs: false, ended: false }
+    const week = planWeek(plan)
+    const [start, end] = planWeekRange(plan, week)
+    const workoutIds = new Set(plan.slots.map((slot) => slot.remoteWorkoutId)
+      .filter((x): x is string => !!x))
+    const done = sessions.filter((session) => session.studentId === student.id &&
+      session.date >= start && session.date <= end &&
+      (session.planId === plan.remoteId || session.planId === plan.id ||
+        (session.workoutId && workoutIds.has(session.workoutId)))).length
+    const ended = planEnded(plan)
+    return { student, plan, done: Math.min(done, plan.slots.length),
+      total: plan.slots.length, week, ended,
+      needs: ended || done < plan.slots.length }
+  })
+  async function sendIncentive() {
+    if (!incentive?.text.trim()) return
+    setSendingIncentive(true)
+    try {
+      await postComment({ coachId, studentId: incentive.student.id,
+        authorId: coachId, authorRole: 'coach', text: incentive.text.trim() })
+      void notify('recado', [incentive.student.id], { text: incentive.text.trim() })
+      toast(`Incentivo enviado para ${incentive.student.name}! 📩`)
+      setIncentive(null)
+    } catch {
+      toast('Não consegui enviar o incentivo. Tente de novo.')
+    }
+    setSendingIncentive(false)
+  }
 
   return (
     <section>
@@ -1410,6 +2075,62 @@ function Students({ profile, coachId, students, setStudents, toast, create, go, 
           (4 ou 8 semanas). Para trocar o treino, abra a ficha do aluno.</p>
       </div>}
 
+      <div className="card attention-panel">
+        <div className="row between gap wrap">
+          <h2>Precisa de atenção</h2>
+          <button className="primary" onClick={() => createPlan()}>
+            + Novo plano</button>
+        </div>
+        <p className="muted small">Quem fez quantos treinos do bloco nesta
+          semana. Incentive em um toque, sem precisar abrir a ficha.</p>
+        {attention.map(({ student, plan, done, total, week, needs, ended }) => (
+          <div className="line attention-line" key={student.id}>
+            <div className="row between gap wrap">
+              <span><b>{student.name}</b><br />
+                <span className={needs ? 'warn small' : 'muted small'}>
+                  {plan
+                    ? ended ? `Bloco “${plan.name}” terminado — aluno avisado para olhar a evolução`
+                      : `Semana ${week} de ${plan.blockWeeks}: ${done} de ${total} treinos`
+                    : 'Ainda sem plano/bloco ativo'}
+                </span></span>
+              <span className="row gap wrap">
+                {plan && <button className="ghost" onClick={() => editPlan(plan)}>
+                  Abrir plano</button>}
+                {!plan && <button className="ghost" onClick={() => createPlan(student)}>
+                  Montar plano</button>}
+                <button className="primary" onClick={() => setIncentive({
+                  student,
+                  text: ended
+                    ? `${student.name.split(' ')[0]}, bloco concluído! Dá uma olhada na sua evolução e me conta o que achou.`
+                    : done >= total && total > 0
+                      ? `${student.name.split(' ')[0]}, semana fechada! Constância é o que constrói resultado. Parabéns!`
+                      : `${student.name.split(' ')[0]}, bora fechar os treinos desta semana? Qualquer dúvida, me chama por aqui.`,
+                })}>Incentivar</button>
+              </span>
+            </div>
+            {plan && <CadenceProgress done={done} total={Math.max(1, total)}
+              label={`${done} de ${total} treinos nesta semana`} />}
+          </div>
+        ))}
+        {!students.length && <p className="muted">Vincule um aluno pelo código
+          para montar o primeiro plano.</p>}
+        {incentive && <div className="note-box">
+          <b>Incentivo para {incentive.student.name}</b>
+          <textarea rows={3} value={incentive.text}
+            onChange={(e) => setIncentive({ ...incentive, text: e.target.value })} />
+          <div className="row gap wrap">
+            <button className="primary grow" disabled={sendingIncentive || !incentive.text.trim()}
+              onClick={() => void sendIncentive()}>
+              {sendingIncentive ? 'Enviando…' : 'Enviar incentivo'}</button>
+            <button className="ghost" onClick={() => setIncentive({
+              ...incentive,
+              text: `${incentive.student.name.split(' ')[0]}, vi sua evolução e fiquei orgulhoso. Segue firme!`,
+            })}>Elogiar evolução</button>
+            <button className="ghost" onClick={() => setIncentive(null)}>Cancelar</button>
+          </div>
+        </div>}
+      </div>
+
       {notes.length > 0 && <>
         <h2>Observações dos alunos{unread ? ` (${unread} nova(s))` : ''}</h2>
         <div className="card">
@@ -1427,7 +2148,8 @@ function Students({ profile, coachId, students, setStudents, toast, create, go, 
         </div>
       </>}
 
-      <button className="primary big" onClick={create}>+ Criar treino e enviar</button>
+      <button className="primary big" onClick={() => createPlan()}>+ Novo plano para aluno</button>
+      <button className="ghost big" onClick={create}>Criar treino avulso e enviar</button>
       <button className="ghost big" onClick={() => go('treinos')}>Enviar um treino que já existe</button>
 
       <h2>Alunos vinculados ({students.length})</h2>
@@ -1470,9 +2192,13 @@ function Students({ profile, coachId, students, setStudents, toast, create, go, 
 }
 
 /* ---------------- Coach: ficha do aluno ---------------- */
-function StudentDetail({ student, coachId, state, assignments, renew, edit, send, toast, back, unlinkStudent }: {
+function StudentDetail({ student, coachId, state, assignments, plans, createPlan, editPlan, duplicatePlan, archivePlan, renew, edit, send, toast, back, unlinkStudent }: {
   student: StudentInfo; coachId: string; state: AppState
-  assignments: AssignmentInfo[]; renew: (a: AssignmentInfo) => Promise<void>
+  assignments: AssignmentInfo[]; plans: TrainingPlan[]
+  createPlan: () => void; editPlan: (plan: TrainingPlan) => void
+  duplicatePlan: (plan: TrainingPlan) => void
+  archivePlan: (plan: TrainingPlan) => void
+  renew: (a: AssignmentInfo) => Promise<void>
   edit: (w: Workout) => void; send: (w: Workout) => void
   toast: (s: string) => void; back: () => void; unlinkStudent: () => Promise<void>
 }) {
@@ -1577,6 +2303,20 @@ function StudentDetail({ student, coachId, state, assignments, renew, edit, send
           </>}
         </> : <p className="muted">Ainda não registrou treino.</p>}
       </div>
+
+      <div className="row between gap wrap">
+        <h2>Planos/blocos</h2>
+        <button className="primary" onClick={createPlan}>+ Novo plano</button>
+      </div>
+      {plans.length ? plans.map((plan) => (
+        <PlanCard key={plan.id} plan={plan} state={state}
+          title={plan.origin === 'coach' ? 'Plano do coach' : 'Plano próprio do aluno'}
+          edit={plan.origin === 'coach' ? editPlan : undefined}
+          duplicate={plan.origin === 'coach' ? duplicatePlan : undefined}
+          archive={plan.origin === 'coach' ? archivePlan : undefined} />
+      )) : <div className="card"><p className="muted">
+        Nenhum plano ainda. Monte o bloco inteiro com estrutura A B, A B C,
+        A B C D ou A B A B.</p></div>}
 
       <div className="card">
         <h2>Treinos enviados e bloco</h2>
@@ -1719,12 +2459,17 @@ const prText = (state: AppState, id: string) => {
 }
 
 /* ---------------- Início ---------------- */
-function Home({ state, week, go, start, create, togglePlan, movePlan, profile, myCoach, toast, onLinked, coachComments, expiringCount, markRead }: {
+function Home({ state, week, go, start, create, togglePlan, movePlan, profile, myCoach, toast, onLinked, coachComments, expiringCount, markRead, startPlan, createOwnPlan, editPlan, duplicatePlan, archivePlan, onNote }: {
   state: AppState; week: number; go: (t: Tab) => void; start: (w: Workout) => void; create: () => void
   togglePlan: (w: Workout) => void; movePlan: (w: Workout, dir: -1 | 1) => void
   profile: Profile | null; myCoach: { id: string; name: string } | null
   toast: (s: string) => void; onLinked: () => Promise<void>
   coachComments: CommentMsg[]; expiringCount: number; markRead: () => Promise<void>
+  startPlan: (plan: TrainingPlan, slot: PlanSlot) => void
+  createOwnPlan: () => void; editPlan: (plan: TrainingPlan) => void
+  duplicatePlan: (plan: TrainingPlan) => void
+  archivePlan: (plan: TrainingPlan) => void
+  onNote: (text: string) => void
 }) {
   const coachWorkout = state.workouts.find((w) => w.origin === 'coach')
   const today = coachWorkout ?? state.workouts[state.sessions.length % Math.max(1, state.workouts.length)]
@@ -1736,6 +2481,12 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
   const exp = today ? workoutExpected(today, state) : null
   const expiringMine = state.workouts.filter((w) => w.origin === 'coach' && expiryText(w.blockEnd))
   const unreadCoach = coachComments.filter((c) => !c.readAt).length
+  const coachPlan = currentPlan(state.plans ?? [], 'coach')
+  const ownPlan = currentPlan(state.plans ?? [], 'proprio')
+  const ownDraft = (state.plans ?? []).find((plan) =>
+    plan.origin === 'proprio' && plan.status === 'rascunho')
+  const endedPlans = (state.plans ?? []).filter((plan) =>
+    plan.status === 'ativo' && planEnded(plan))
   // Prévia dos Meus treinos: só um cartão aberto por vez.
   const [openPlan, setOpenPlan] = useState<string | null>(null)
   // Semana espiada na prévia de cada treino (padrão: a semana atual).
@@ -1769,8 +2520,42 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
             <p className="line" key={c.id}>{!c.readAt && <b className="warn">● </b>}{c.text}
               <span className="muted small"> · {fmtDate(c.createdAt.slice(0, 10))}</span></p>
           ))}
+          <NoteComposer label="Responder ao coach"
+            placeholder="Conte como foi, tire uma dúvida ou agradeça o incentivo…"
+            onSend={(text) => onNote(text)} />
         </div>
       )}
+      {endedPlans.map((plan) => (
+        <PlanCard key={plan.id} plan={plan} state={state}
+          title={plan.origin === 'coach' ? 'Plano do coach' : 'Meu plano'}
+          edit={plan.origin === 'proprio' ? editPlan : undefined}
+          duplicate={plan.origin === 'proprio' ? duplicatePlan : undefined}
+          archive={plan.origin === 'proprio' ? archivePlan : undefined}
+          goEvolution={() => go('evolucao')} />
+      ))}
+      {coachPlan && !planEnded(coachPlan) &&
+        <PlanCard plan={coachPlan} state={state} title="Plano do coach"
+          startSlot={startPlan} goEvolution={() => go('evolucao')} />}
+      {ownPlan && !planEnded(ownPlan) &&
+        <PlanCard plan={ownPlan} state={state} title="Meu plano"
+          startSlot={startPlan} edit={editPlan} duplicate={duplicatePlan}
+          archive={archivePlan} goEvolution={() => go('evolucao')} />}
+      {!ownPlan && ownDraft &&
+        <button className="card pick" onClick={() => editPlan(ownDraft)}>
+          <b>Continuar meu plano</b>
+          <span className="muted">Você tem um rascunho de bloco salvo.
+            Toque para terminar de montar.</span></button>}
+      {!ownPlan && !ownDraft && profile?.role !== 'coach' &&
+        <button className="card pick" onClick={createOwnPlan}>
+          <b>Montar meu plano</b>
+          <span className="muted">Crie seu bloco de 4 semanas com estrutura
+            A B, A B C, A B C D ou A B A B, mesmo sem coach. Se você tem
+            coach, ele fica separado do plano dele.</span></button>}
+      {!ownPlan && !ownDraft && profile?.role === 'coach' &&
+        <button className="card pick" onClick={createOwnPlan}>
+          <b>Montar meu plano</b>
+          <span className="muted">Seu bloco pessoal, separado dos planos
+            que você monta para os alunos.</span></button>}
       {myWorkouts.length > 0 && <>
         <h2>⭐ Meus treinos</h2>
         <p className="muted small plan-intro">Seu planejamento, na sua ordem.
@@ -1935,13 +2720,14 @@ function Home({ state, week, go, start, create, togglePlan, movePlan, profile, m
           <b>Área do coach</b>
           <span className="muted">Seu código de convite, seus alunos e quem já treinou</span></button>}
       <Hub state={state} week={week} go={go} />
+      {!(state.plans ?? []).some((plan) => plan.status === 'ativo') &&
       <details className="card">
         <summary>O bloco inteiro ({state.blockWeeks ?? 8} semanas)</summary>
         <p className="muted">Você está na semana {week} de {state.blockWeeks ?? 8}. O esforço
           esperado sobe aos poucos e alivia na última semana, para o corpo
           recuperar. Depois é só começar um bloco novo em Perfil → Ajustes.</p>
         <CadenceStaff weeks={state.blockWeeks ?? 8} week={week} />
-      </details>
+      </details>}
     </section>
   )
 }
@@ -2006,7 +2792,7 @@ function Hub({ state, week, go }: { state: AppState; week: number; go: (t: Tab) 
 function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, myCoach,
   students, assignments,
   edit, send, onNote, duplicate, togglePlan, updateLibrary, createFolder, renameFolder,
-  deleteFolder, seedM10, goExercises }: {
+  deleteFolder, seedM10, goExercises, createOwnPlan, editPlan, startPlan }: {
   state: AppState; start: (w: Workout) => void; create: () => void
   remove: (w: Workout) => void; isCoach: boolean; canLibrary: boolean
   profile: Profile | null; myCoach: { id: string; name: string } | null
@@ -2020,6 +2806,8 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
   renameFolder: (f: WorkoutFolder, name: string) => void
   deleteFolder: (f: WorkoutFolder) => void
   seedM10?: () => void; goExercises: () => void
+  createOwnPlan: () => void; editPlan: (plan: TrainingPlan) => void
+  startPlan: (plan: TrainingPlan, slot: PlanSlot) => void
 }) {
   const [q, setQ] = useState('')
   const [kindFilter, setKindFilter] = useState<'todos' | WorkoutKind>('todos')
@@ -2035,7 +2823,8 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
   const [tagDraft, setTagDraft] = useState<Record<string, string>>({})
 
-  const allTags = [...new Set(state.workouts.flatMap((w) => w.tags ?? []))]
+  const libraryWorkouts = state.workouts.filter((w) => w.inLibrary !== false)
+  const allTags = [...new Set(libraryWorkouts.flatMap((w) => w.tags ?? []))]
     .sort((a, b) => a.localeCompare(b, 'pt-BR'))
   const folderName = (w: Workout) =>
     state.folders.find((f) => f.id === w.folderId)?.name
@@ -2067,7 +2856,9 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
     setStudentFilter('todos'); setFolderFilter('todas')
     setTagFilter('todas'); setSentOnly(false); setSort('recentes')
   }
-  const visible = !canLibrary ? state.workouts : state.workouts
+  const visible = !canLibrary
+    ? state.workouts.filter((w) => w.inLibrary !== false || w.origin === 'coach')
+    : libraryWorkouts
     .filter((w) => studentFilter === 'todos'
       || assignedStudentIds(w).includes(studentFilter))
     .filter((w) => !sentOnly || assignedStudentIds(w).length > 0)
@@ -2171,6 +2962,21 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
             treino eles também aparecem por busca.</span></span>
         <span className="faq-chevron" aria-hidden="true">›</span>
       </button>
+      {(() => {
+        const own = currentPlan(state.plans ?? [], 'proprio')
+        const coach = currentPlan(state.plans ?? [], 'coach')
+        return <>
+          {coach && !isCoach && <PlanCard plan={coach} state={state}
+            title="Plano do coach" startSlot={startPlan} compact />}
+          {own ? <PlanCard plan={own} state={state} title="Meu plano"
+              startSlot={startPlan} edit={editPlan} />
+            : <button className="card pick" onClick={createOwnPlan}>
+                <b>Montar meu plano</b>
+                <span className="muted">Bloco de 4 semanas com A B, A B C,
+                  A B C D ou A B A B. Treino do plano não polui a biblioteca.</span>
+              </button>}
+        </>
+      })()}
       {canLibrary && <>
         <div className="lib-search">
           <span className="lib-search-icon" aria-hidden="true">⌕</span>
@@ -2257,7 +3063,7 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
         {state.folders.length > 0 && <div className="lib-folders" aria-label="Pastas">
           <button className={folderFilter === 'todas' ? 'lib-folder on' : 'lib-folder'}
             onClick={() => setFolderFilter('todas')}>
-            Todas <span>{state.workouts.length}</span></button>
+            Todas <span>{libraryWorkouts.length}</span></button>
           {state.folders.map((f) => (
             <button key={f.id}
               className={folderFilter === f.id ? 'lib-folder on' : 'lib-folder'}
@@ -2266,7 +3072,7 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
             </button>))}
           <button className={folderFilter === 'sem' ? 'lib-folder on' : 'lib-folder'}
             onClick={() => setFolderFilter(folderFilter === 'sem' ? 'todas' : 'sem')}>
-            Sem pasta <span>{state.workouts.filter((w) => !w.folderId).length}</span></button>
+            Sem pasta <span>{libraryWorkouts.filter((w) => !w.folderId).length}</span></button>
         </div>}
         <div className="lib-shortcuts">
           <button className={!sentOnly && studentFilter === 'todos' && sort === 'recentes' ? 'on' : ''}
@@ -2276,7 +3082,7 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
           {isCoach && <button className={studentFilter !== 'todos' ? 'on' : ''}
             onClick={() => setFiltersOpen(true)}>Por aluno</button>}
           <span className="muted small lib-count">
-            {visible.length} de {state.workouts.length} treino(s)</span>
+            {visible.length} de {libraryWorkouts.length} treino(s) na biblioteca</span>
         </div>
       </>}
       {!state.workouts.length && <div className="card">
@@ -2293,7 +3099,7 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
           : <p className="muted">Crie seu primeiro treino. Os modelos prontos ajudam a montar em
               poucos toques.</p>}
       </div>}
-      {canLibrary && state.workouts.length > 0 && !visible.length &&
+      {canLibrary && libraryWorkouts.length > 0 && !visible.length &&
         <div className="card"><p className="muted">{selectedStudent
           ? `Nenhum treino enviado para ${selectedStudent.name} com esses filtros. ` +
             'Limpe o filtro ou envie um treino para esse aluno.'
@@ -2386,7 +3192,7 @@ function Workouts({ state, start, create, remove, isCoach, canLibrary, profile, 
                 </div>
               : <div className="row between gap wrap">
                   <span><b>{f.name}</b> <span className="muted small">
-                    · {state.workouts.filter((w) => w.folderId === f.id).length} treino(s)</span></span>
+                    · {libraryWorkouts.filter((w) => w.folderId === f.id).length} treino(s)</span></span>
                   <span className="row gap">
                     <button className="ghost" onClick={() => setRenaming({ id: f.id, name: f.name })}>
                       Renomear</button>
@@ -2465,9 +3271,11 @@ const BLOCK_EXAMPLES = {
   conditioning: 'Ex.: EMOM 20 min — min 1: 12 cal remo, min 2: 12 cal bicicleta, min 3: 200m corrida, min 4: descanso. Ou 4 rodadas de 15 cal no simulador de esqui + 15 burpees, descansando 2 min entre rodadas.',
   accessories: 'Ex.: 3 Sets de 10 pés na barra estritos, 10 descidas do banco, 10 extensões reversas no GHD e máximo de flexões. Descanso de 60 a 90s no fim.',
 }
-function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
+function CreateWorkout({ state, onCancel, onSave, initial, canLibrary,
+  fixedBlockWeeks, planLabel, saveLabel }: {
   state: AppState; onCancel: () => void; onSave: (w: Workout, newEx: Exercise[]) => void
   initial?: Workout; canLibrary: boolean
+  fixedBlockWeeks?: BlockWeeks; planLabel?: string; saveLabel?: string
 }) {
   const [kind, setKind] = useState<WorkoutKind>(initial?.kind ?? 'forca')
   const [step, setStep] = useState(0)
@@ -2483,7 +3291,7 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
   // Bloco e progressão: treino novo nasce em 4 semanas; editar um antigo
   // mantém o tamanho dele (sem o campo = 8).
   const [blockWeeks, setBlockWeeks] = useState<BlockWeeks>(
-    initial ? workoutBlockWeeks(initial) : 4)
+    fixedBlockWeeks ?? (initial ? workoutBlockWeeks(initial) : 4))
   const [progression, setProgression] = useState<Progression>(() =>
     initial?.progression
       ? JSON.parse(JSON.stringify(initial.progression)) as Progression : {})
@@ -2507,10 +3315,10 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
       setKind(src.kind ?? 'forca'); setWarmup(src.warmup ?? '')
       setConditioning(src.conditioning ?? ''); setAccessories(src.accessories ?? '')
       setFolderId(src.folderId ?? ''); setTagsText((src.tags ?? []).join(', '))
-      setBlockWeeks(workoutBlockWeeks(src))
+      setBlockWeeks(fixedBlockWeeks ?? workoutBlockWeeks(src))
       setProgression(src.progression
         ? JSON.parse(JSON.stringify(src.progression)) as Progression : {})
-    } else { setBlockWeeks(4); setProgression({}) }
+    } else { setBlockWeeks(fixedBlockWeeks ?? 4); setProgression({}) }
     setSelWeek(1)
     setStep(1)
   }
@@ -2525,10 +3333,15 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
     accessories: accessories.trim() || undefined,
     blockWeeks: cond ? undefined : blockWeeks,
     progression: cond ? undefined : cleanProgression(progression, items, blockWeeks),
-    folderId: canLibrary ? (folderId || null) : (initial?.folderId ?? null),
-    tags: canLibrary
+    folderId: planLabel ? null
+      : canLibrary ? (folderId || null) : (initial?.folderId ?? null),
+    tags: planLabel ? []
+      : canLibrary
       ? [...new Set(tagsText.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean))]
       : (initial?.tags ?? []),
+    inLibrary: planLabel ? false : initial?.inLibrary,
+    planId: initial?.planId, planSlot: initial?.planSlot,
+    source: planLabel ? 'individual' : initial?.source,
     createdAt: initial?.createdAt,
   })
   /** Aquecimento "obrigatório com jeitinho": avisa, mas deixa continuar. */
@@ -2640,7 +3453,7 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
 
   return (
     <section>
-      <div className="row between"><h1>{initial ? 'Editar treino' : 'Novo treino'}</h1>
+      <div className="row between"><h1>{planLabel ?? (initial ? 'Editar treino' : 'Novo treino')}</h1>
         <button className="ghost" onClick={onCancel}>Cancelar</button></div>
       <div className="steps">{steps.map((s, i) => (
         <span key={s} className={i === step ? 'step on' : 'step'}>{s}</span>))}</div>
@@ -2664,8 +3477,8 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
               <b>{t.name}</b><span className="muted">{t.desc} · {t.items.length} exercícios</span></button>
           ))}
         </>}
-        {!initial && state.workouts.length > 0 && <h2>Copiar um treino meu</h2>}
-        {!initial && state.workouts.map((w) => (
+        {!initial && state.workouts.some((w) => w.inLibrary !== false) && <h2>Copiar um treino meu</h2>}
+        {!initial && state.workouts.filter((w) => w.inLibrary !== false).map((w) => (
           <button className="card pick" key={w.id}
             onClick={() => pick(w.items, w.name + ' (cópia)', w.effort, w)}>
             <b>{w.name}</b><span className="muted">{isCond(w)
@@ -2766,10 +3579,12 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
 
       {step === 4 && !cond && <>
         <h2>Progressão semana a semana</h2>
-        <p className="muted">Escolha o tamanho do bloco e ajuste só o que muda
-          em cada semana: Sets, Reps, carga e RPE. Semana sem ajuste herda a anterior, então não
-          precisa preencher tudo. Para o aluno, aparece só a semana dele.</p>
-        <div className="row gap">
+        <p className="muted">{fixedBlockWeeks
+          ? `Este treino faz parte de um bloco de ${fixedBlockWeeks} semanas. Ajuste só o que muda em cada semana: Sets, Reps, carga e RPE.`
+          : 'Escolha o tamanho do bloco e ajuste só o que muda em cada semana: Sets, Reps, carga e RPE.'}
+          {' '}Semana sem ajuste herda a anterior, então não precisa preencher tudo.
+          Para o aluno, aparece só a semana dele.</p>
+        {!fixedBlockWeeks && <div className="row gap">
           {([4, 8] as BlockWeeks[]).map((n) => (
             <button key={n}
               className={blockWeeks === n ? 'card pick sel grow' : 'card pick grow'}
@@ -2777,7 +3592,7 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
               <b>{n} semanas</b>
               <span className="muted">{n === 4 ? 'Padrão, igual à planilha' : 'Bloco mais longo'}</span>
             </button>))}
-        </div>
+        </div>}
         <div className="card">
           <h2>Modelos prontos, num toque</h2>
           <div className="row gap wrap">
@@ -2915,7 +3730,7 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
               <b>{it.sets}×{it.target.replace(/ [Rr]eps?$/, '')} · {it.restSec}s</b></li>))}</ul>}
           <Blocks w={draft()} only={['conditioning', 'accessories']} />
         </div>
-        {canLibrary && <div className="card">
+        {canLibrary && !planLabel && <div className="card">
           <h2>📁 Biblioteca</h2>
           <label className="field">Pasta
             <select value={folderId} onChange={(e) => setFolderId(e.target.value)}>
@@ -2926,7 +3741,7 @@ function CreateWorkout({ state, onCancel, onSave, initial, canLibrary }: {
             <input placeholder="Ex.: pernas, iniciante, 30 min" value={tagsText}
               onChange={(e) => setTagsText(e.target.value)} /></label>
         </div>}
-        <Nav back={() => setStep(lastStep - 1)} nextLabel="Salvar treino"
+        <Nav back={() => setStep(lastStep - 1)} nextLabel={saveLabel ?? 'Salvar treino'}
           next={() => onSave(draft(), newEx)} />
       </>}
     </section>
@@ -3149,22 +3964,34 @@ function SessionScreen({ workout, state, week, onCancel, onSave, onNote }: {
 /* ---------------- Evolução ---------------- */
 function Evolution({ state, week, back }: { state: AppState; week: number; back: () => void }) {
   const [exId, setExId] = useState('')
-  // Gráfico no tamanho do bloco pessoal (ou do maior bloco registrado).
-  const blockWeeks = Math.max(state.blockWeeks ?? 8,
+  const [planId, setPlanId] = useState('')
+  const plans = (state.plans ?? []).filter((plan) => plan.status !== 'arquivado')
+    .sort((a, b) => b.blockEnd.localeCompare(a.blockEnd))
+  const plan = plans.find((x) => x.id === planId) ?? plans[0]
+  const planExerciseIds = plan ? [...new Set(plan.slots.flatMap((slot) =>
+    planSlotWorkout(state, slot)?.items.map((item) => item.exerciseId) ?? []))] : []
+  const evolutionExercises = plan
+    ? state.exercises.filter((e) => planExerciseIds.includes(e.id))
+    : state.exercises
+  const sessions = plan ? planSessions(state, plan) : state.sessions
+  const blockWeeks = plan?.blockWeeks ?? Math.max(state.blockWeeks ?? 8,
     ...state.sessions.map((x) => x.blockWeeks ?? 0)) as BlockWeeks
+  const currentPlanWeek = plan ? planWeek(plan) : week
   const weeks = Array.from({ length: blockWeeks }, (_, i) => i + 1).map((w) => {
-    const ss = state.sessions.filter((s) => s.week === w)
+    const ss = sessions.filter((s) => s.week === w)
     return { w, done: ss.length ? ss.reduce((a, s) => a + s.effortDone, 0) / ss.length : null,
       exp: ss.length ? ss[0].effortExpected : expectedEffort('puxado', w, blockWeeks) }
   })
-  const over = state.sessions.filter((s) => s.effortDone > s.effortExpected[1]).length
-  const reading = !state.sessions.length
+  const over = sessions.filter((s) => s.effortDone > s.effortExpected[1]).length
+  const reading = !sessions.length
     ? 'Registre seu primeiro treino para ver a leitura do bloco aqui.'
     : over >= 3 ? 'Você tem treinado acima do esforço esperado com frequência: pode estar acumulando fadiga. Considere aliviar uma semana.'
     : over >= 1 ? 'Na maior parte do tempo você está dentro do esperado, com alguns treinos acima. Fique de olho na recuperação.'
     : 'Você está dentro do esforço esperado. É assim que a evolução acontece: constância sem se quebrar.'
-  const chosen = exId || state.exercises.find((e) => prMap(state)[e.id])?.id || state.exercises[0]?.id
-  const history = [...state.sessions].reverse().flatMap((s) =>
+  const chosen = evolutionExercises.some((e) => e.id === exId) ? exId
+    : evolutionExercises.find((e) => prMap(state)[e.id])?.id
+      || evolutionExercises[0]?.id || ''
+  const history = [...sessions].reverse().flatMap((s) =>
     s.sets.filter((x) => x.exerciseId === chosen && x.done).map((x) => ({ date: s.date, ...x })))
   const ex = state.exercises.find((e) => e.id === chosen)
   const vals = history.map((h) => parseFloat((ex?.unit === 'kg' ? h.load : h.result).replace(',', '.')) || 0)
@@ -3176,7 +4003,7 @@ function Evolution({ state, week, back }: { state: AppState; week: number; back:
       <h1>Evolução</h1>
       <div className="card">
         <h2>Esforço do bloco — feito × esperado</h2>
-        <CadenceStaff weeks={blockWeeks} week={Math.min(week, blockWeeks)} />
+        <CadenceStaff weeks={blockWeeks} week={Math.min(currentPlanWeek, blockWeeks)} />
         <svg viewBox={`0 0 ${blockWeeks === 4 ? 176 : 320} 150`} className="chart" role="img" aria-label="Gráfico de esforço por semana">
           <path className="chart-thread" d={weeks.map(({ done }, i) => done === null ? '' :
             `${weeks.slice(0, i).some((x) => x.done !== null) ? 'L' : 'M'}${29 + i * 38} ${132 - done * 12}`).join(' ')} />
@@ -3190,15 +4017,29 @@ function Evolution({ state, week, back }: { state: AppState; week: number; back:
           })}
         </svg>
         <p className="muted small">A faixa violeta é o esforço esperado; o ponto verde é o que você fez, e o vermelho indica acima do esperado.
-          Semana atual: {week} de {state.blockWeeks ?? 8}.</p>
+          Semana atual: {currentPlanWeek} de {blockWeeks}.</p>
         <p>{reading}</p>
       </div>
 
       <div className="card">
         <h2>Progresso por exercício</h2>
+        {plans.length > 0 && <>
+          <label className="field">Bloco
+            <select value={plan?.id ?? ''} onChange={(e) => {
+              setPlanId(e.target.value); setExId('')
+            }}>
+              {plans.map((x) => <option key={x.id} value={x.id}>
+                {x.origin === 'coach' ? 'Plano do coach' : 'Meu plano'} · {x.name}
+              </option>)}
+            </select></label>
+          <p className="muted small">Só aparecem exercícios dos treinos
+            deste bloco.</p>
+        </>}
         <select className="search" value={chosen} onChange={(e) => setExId(e.target.value)}>
-          {state.exercises.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+          {evolutionExercises.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
         </select>
+        {!evolutionExercises.length &&
+          <p className="muted">Este bloco ainda não tem exercícios de força.</p>}
         <p>PR atual: <b>{prText(state, chosen)}</b></p>
         {history.length ? <>
           <div className="bars">{vals.map((v, i) => (
@@ -3213,7 +4054,7 @@ function Evolution({ state, week, back }: { state: AppState; week: number; back:
 
       <div className="card">
         <h2>Histórico</h2>
-        {state.sessions.length ? <ul className="plain">{state.sessions.slice(0, 12).map((s) => (
+        {sessions.length ? <ul className="plain">{sessions.slice(0, 12).map((s) => (
           <li key={s.id}><span>{fmtDate(s.date)} · {s.workoutName}
             {s.blockWeeks && <span className="muted small"> · semana {s.week} de {s.blockWeeks}</span>}</span>
             <b>esforço {s.effortDone}/10</b></li>))}</ul>
@@ -3416,6 +4257,7 @@ function Notifications({ profile, userId, toast }: {
 }) {
   const [state, setState] = useState<PushState | 'loading'>('loading')
   const [busy, setBusy] = useState(false)
+  const [draftIds] = useState<Record<string, string>>({})
   const [reminder, setReminder] = useState<ReminderPrefs>(defaultReminder())
   const [reminderLoaded, setReminderLoaded] = useState(false)
 

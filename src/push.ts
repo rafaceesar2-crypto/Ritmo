@@ -149,7 +149,7 @@ export async function saveReminder(userId: string, prefs: ReminderPrefs) {
 }
 
 /* ---------------- Disparo a partir do app ---------------- */
-export type NotifyType = 'treino' | 'recado' | 'observacao' | 'teste'
+export type NotifyType = 'treino' | 'plano' | 'recado' | 'observacao' | 'teste'
 /**
  * Pede para a função da Vercel avisar as pessoas. Nunca bloqueia o fluxo:
  * se a notificação falhar, o treino/recado já foi salvo do mesmo jeito.

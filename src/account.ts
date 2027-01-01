@@ -1,4 +1,4 @@
-import { blockEndDate, workoutBlockWeeks, type BlockWeeks, type Measurement, type PersonProfile, type Session, type Workout, type WorkoutFolder } from './data'
+import { blockEndDate, workoutBlockWeeks, type BlockWeeks, type Measurement, type PersonProfile, type Session, type TrainingPlan, type Workout, type WorkoutFolder } from './data'
 import { getClient } from './supabase'
 
 /**
@@ -18,6 +18,7 @@ export interface Profile {
 export interface StudentInfo { id: string; name: string; since: string; person?: PersonProfile }
 export interface StudentSession {
   studentId: string; studentName: string; workoutName: string
+  workoutId?: string | null; planId?: string | null; planSlot?: string | null
   date: string; effortDone: number | null
 }
 /** Treino enviado a um aluno, com o bloco de 4 ou 8 semanas. */
@@ -300,13 +301,16 @@ const workoutFromRow = (w: Record<string, unknown>, id: string): Workout => ({
   tags: Array.isArray(w.tags) ? (w.tags as string[]) : [],
   blockWeeks: w.block_weeks === 4 ? 4 : 8,
   progression: (w.progression as Workout['progression']) ?? undefined,
+  inLibrary: w.in_library !== false,
+  planId: (w.plan_id as string) ?? undefined,
+  source: w.in_library === false ? 'individual' : 'biblioteca',
   createdAt: (w.created_at as string) ?? undefined,
 })
 const isUuid = (v?: string | null) =>
   !!v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
 /** Colunas que podem ainda não existir se uma migração não rodou. */
 const missingCol = (m: string) =>
-  /kind|warmup|conditioning|accessories|folder_id|tags|block_weeks|progression/.test(m)
+  /kind|warmup|conditioning|accessories|folder_id|tags|block_weeks|progression|in_library|plan_id|plan_slot|training_plans/.test(m)
 const missingProgressionCol = (m: string) => /block_weeks|progression/.test(m)
 const PROGRESSION_MIGRATION =
   'Para sincronizar a progressão por semana, rode a migração ' +
@@ -321,6 +325,8 @@ const workoutPayload = (workout: Workout) => ({
   tags: workout.tags ?? [],
   block_weeks: workoutBlockWeeks(workout),
   progression: workout.progression ?? {},
+  in_library: workout.inLibrary !== false,
+  plan_id: isUuid(workout.planId) ? workout.planId : null,
 })
 
 /**
@@ -332,7 +338,7 @@ const workoutPayload = (workout: Workout) => ({
 export async function saveWorkoutRemote(ownerId: string, workout: Workout): Promise<string> {
   const c = client()
   const full = workoutPayload(workout)
-  const { folder_id: _f, tags: _t, ...noLibrary } = full
+  const { folder_id: _f, tags: _t, in_library: _il, plan_id: _pi, ...noLibrary } = full
   const { block_weeks: _bw, progression: _pr, ...noProgression } = noLibrary
   const { kind: _k, warmup: _w, conditioning: _c, accessories: _a, ...base } = noProgression
   const tries = [full, noLibrary, noProgression, base]
@@ -441,7 +447,7 @@ export async function sendWorkoutToStudents(
 /** Treinos que o coach criou no banco (para ele reenviar/editar). */
 export async function fetchCoachWorkouts(coachId: string): Promise<Workout[]> {
   const cols = [
-    'id,name,effort,items,kind,warmup,conditioning,accessories,folder_id,tags,block_weeks,progression,created_at',
+    'id,name,effort,items,kind,warmup,conditioning,accessories,folder_id,tags,block_weeks,progression,in_library,plan_id,created_at',
     'id,name,effort,items,kind,warmup,conditioning,accessories,folder_id,tags,created_at',
     'id,name,effort,items,kind,warmup,conditioning,accessories,created_at',
     'id,name,effort,items,created_at',
@@ -477,7 +483,7 @@ export async function fetchReceivedWorkouts(studentId: string): Promise<Workout[
   if (error) throw new Error(friendly(error.message))
   if (!sent?.length) return []
   const workoutCols = [
-    'id,name,effort,items,kind,warmup,conditioning,accessories,block_weeks,progression',
+    'id,name,effort,items,kind,warmup,conditioning,accessories,block_weeks,progression,in_library,plan_id',
     'id,name,effort,items,kind,warmup,conditioning,accessories',
   ]
   let ws: Record<string, unknown>[] | null = null
@@ -565,10 +571,11 @@ export async function pushSessionRemote(userId: string, s: Session, workoutRemot
     date: s.date, week: s.week, block_weeks: s.blockWeeks ?? null,
     effort_done: s.effortDone,
     effort_expected: s.effortExpected, sets: s.sets, note: s.note ?? null,
+    plan_id: isUuid(s.planId) ? s.planId : null, plan_slot: s.planSlot ?? null,
   }
   let { error } = await client().from('sessions').insert(row)
-  if (error && missingProgressionCol(error.message)) {
-    const { block_weeks: _bw, ...rest } = row
+  if (error && missingCol(error.message)) {
+    const { block_weeks: _bw, plan_id: _pi, plan_slot: _ps, ...rest } = row
     const retry = await client().from('sessions').insert(rest)
     error = retry.error
   }
@@ -578,9 +585,9 @@ export async function pushSessionRemote(userId: string, s: Session, workoutRemot
 /** Minhas sessões salvas na conta (para recuperar histórico em outro aparelho). */
 export async function fetchMySessions(userId: string): Promise<Session[]> {
   let { data, error } = await client().from('sessions')
-    .select('id,workout_id,workout_name,date,week,block_weeks,effort_done,effort_expected,sets,note')
+    .select('id,workout_id,workout_name,date,week,block_weeks,effort_done,effort_expected,sets,note,plan_id,plan_slot')
     .eq('user_id', userId).order('date', { ascending: false }).limit(200)
-  if (error && missingProgressionCol(error.message)) {
+  if (error && missingCol(error.message)) {
     const retry = await client().from('sessions')
       .select('id,workout_id,workout_name,date,week,effort_done,effort_expected,sets,note')
       .eq('user_id', userId).order('date', { ascending: false }).limit(200)
@@ -595,21 +602,33 @@ export async function fetchMySessions(userId: string): Promise<Session[]> {
     effortDone: r.effort_done ?? 0,
     effortExpected: (r.effort_expected as [number, number]) ?? [0, 0],
     sets: r.sets as Session['sets'], note: r.note ?? undefined,
+    planId: (r as Record<string, unknown>).plan_id as string ?? undefined,
+    planSlot: (r as Record<string, unknown>).plan_slot as string ?? undefined,
   }))
 }
 
 /** Últimas sessões dos alunos do coach: quem treinou, quando, esforço. */
 export async function fetchStudentSessions(students: StudentInfo[]): Promise<StudentSession[]> {
   if (!students.length) return []
-  const { data, error } = await client().from('sessions')
-    .select('user_id,workout_name,date,effort_done')
+  let { data, error } = await client().from('sessions')
+    .select('user_id,workout_id,workout_name,date,effort_done,plan_id,plan_slot')
     .in('user_id', students.map((s) => s.id))
-    .order('date', { ascending: false }).limit(30)
+    .order('date', { ascending: false }).limit(400)
+  if (error && missingCol(error.message)) {
+    const retry = await client().from('sessions')
+      .select('user_id,workout_id,workout_name,date,effort_done')
+      .in('user_id', students.map((s) => s.id))
+      .order('date', { ascending: false }).limit(400)
+    data = retry.data as typeof data; error = retry.error
+  }
   if (error) throw new Error(friendly(error.message))
   const nameById = Object.fromEntries(students.map((s) => [s.id, s.name]))
   return (data ?? []).map((r) => ({
     studentId: r.user_id, studentName: nameById[r.user_id] ?? 'Aluno',
-    workoutName: r.workout_name, date: r.date, effortDone: r.effort_done,
+    workoutId: r.workout_id, workoutName: r.workout_name,
+    planId: (r as Record<string, unknown>).plan_id as string ?? null,
+    planSlot: (r as Record<string, unknown>).plan_slot as string ?? null,
+    date: r.date, effortDone: r.effort_done,
   }))
 }
 
@@ -740,6 +759,109 @@ export async function fetchStudentSessionsFull(studentId: string): Promise<Stude
     effortExpected: (r.effort_expected as [number, number]) ?? null,
     sets: r.sets as Session['sets'],
   }))
+}
+
+
+/* ---------------- Planos/blocos (coach e plano próprio) ---------------- */
+export const PLAN_MIGRATION =
+  'Para sincronizar planos/blocos, rode a migração ' +
+  'supabase/migracao-planos.sql no Supabase. O plano ficou salvo ' +
+  'neste aparelho e nada do que já existia foi apagado.'
+
+const planFromRow = (r: Record<string, unknown>): TrainingPlan => ({
+  id: `plan-${r.id as string}`, remoteId: r.id as string,
+  ownerId: r.owner_id as string,
+  coachId: (r.coach_id as string) ?? undefined,
+  studentId: r.student_id as string,
+  name: r.name as string, structure: (r.structure as string) ?? 'A B C D',
+  slots: Array.isArray(r.slots) ? r.slots as TrainingPlan['slots'] : [],
+  blockStart: r.block_start as string, blockEnd: r.block_end as string,
+  blockWeeks: r.block_weeks === 8 ? 8 : 4,
+  status: (r.status as TrainingPlan['status']) ?? 'ativo',
+  origin: (r.origin as TrainingPlan['origin']) ?? 'proprio',
+  createdAt: (r.created_at as string) ?? undefined,
+  updatedAt: (r.updated_at as string) ?? undefined,
+})
+
+/** Planos que envolvem a pessoa: do coach para ela, dela para alunos
+ *  e o plano próprio dela. Null = migração ainda não rodada. */
+export async function fetchTrainingPlans(userId: string): Promise<TrainingPlan[] | null> {
+  const { data, error } = await client().from('training_plans')
+    .select('*')
+    .or(`owner_id.eq.${userId},coach_id.eq.${userId},student_id.eq.${userId}`)
+    .order('block_end', { ascending: false })
+  if (error) {
+    if (/training_plans/.test(error.message)) return null
+    throw new Error(friendly(error.message))
+  }
+  return (data ?? []).map((r) => planFromRow(r as Record<string, unknown>))
+}
+
+/**
+ * Salva o plano inteiro. Os treinos das posições já devem estar no
+ * banco (remoteWorkoutId em cada slot). Plano do coach também cria/
+ * atualiza os envios (assignments) de cada treino único, com as datas
+ * do bloco, para o aluno receber tudo de uma vez. A B A B envia o
+ * treino repetido uma só vez.
+ */
+export async function saveTrainingPlanRemote(
+  ownerId: string, plan: TrainingPlan,
+): Promise<string> {
+  const c = client()
+  const row = {
+    owner_id: ownerId,
+    coach_id: plan.origin === 'coach' ? ownerId : null,
+    student_id: plan.studentId ?? ownerId,
+    name: plan.name, structure: plan.structure, slots: plan.slots,
+    block_start: plan.blockStart, block_end: plan.blockEnd,
+    block_weeks: plan.blockWeeks, status: plan.status, origin: plan.origin,
+    updated_at: new Date().toISOString(),
+  }
+  let remoteId = plan.remoteId
+  if (remoteId) {
+    const { data, error } = await c.from('training_plans')
+      .update(row).eq('id', remoteId).eq('owner_id', ownerId).select('id')
+    if (error) throw new Error(/training_plans/.test(error.message)
+      ? PLAN_MIGRATION : friendly(error.message))
+    if (!data?.length) throw new Error('O banco não aceitou salvar o plano.')
+  } else {
+    const { data, error } = await c.from('training_plans')
+      .insert(row).select('id').single()
+    if (error || !data) throw new Error(/training_plans/.test(error?.message ?? '')
+      ? PLAN_MIGRATION : friendly(error?.message ?? 'Não consegui salvar o plano.'))
+    remoteId = data.id as string
+  }
+  if (plan.origin === 'coach' && plan.studentId && plan.status === 'ativo') {
+    const workoutIds = [...new Set(plan.slots
+      .map((slot) => slot.remoteWorkoutId).filter((id): id is string => !!id))]
+    if (workoutIds.length) {
+      const rows = workoutIds.map((workoutId) => ({
+        workout_id: workoutId, student_id: plan.studentId,
+        assigned_by: ownerId, block_start: plan.blockStart,
+        block_end: plan.blockEnd, block_weeks: plan.blockWeeks,
+      }))
+      let { error } = await c.from('assignments')
+        .upsert(rows, { onConflict: 'workout_id,student_id' })
+      if (error && missingProgressionCol(error.message)) {
+        const retry = await c.from('assignments').upsert(
+          rows.map(({ block_weeks: _bw, ...rest }) => rest),
+          { onConflict: 'workout_id,student_id' })
+        error = retry.error
+      }
+      if (error) throw new Error(friendly(error.message))
+    }
+  }
+  return remoteId
+}
+
+export async function archiveTrainingPlanRemote(ownerId: string, plan: TrainingPlan) {
+  if (!plan.remoteId) return
+  const { data, error } = await client().from('training_plans')
+    .update({ status: 'arquivado', updated_at: new Date().toISOString() })
+    .eq('id', plan.remoteId).eq('owner_id', ownerId).select('id')
+  if (error) throw new Error(/training_plans/.test(error.message)
+    ? PLAN_MIGRATION : friendly(error.message))
+  if (!data?.length) throw new Error('O banco não aceitou arquivar o plano.')
 }
 
 /* ---------------- Administrador (aba Admin) ---------------- */
